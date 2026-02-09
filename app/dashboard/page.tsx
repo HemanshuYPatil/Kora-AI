@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useRef, useState } from "react";
 import { gsap, useGSAP } from "@/lib/gsap";
@@ -6,97 +6,252 @@ import {
   Plus,
   Cpu,
   ArrowRight,
-  MoreHorizontal,
+  Menu,
+  SquarePen,
+  Search,
+  Server,
+  Pin,
+  Settings,
 } from "lucide-react";
+import { cn } from "@/lib/utils";
 
-const serverCards = [
-  {
-    id: "s1",
-    name: "gmail-summary",
-    runtime: "TypeScript",
-    status: "Healthy",
-    endpoint: "https://gmail-summary.kora.site/mcp",
-    tools: 4,
-    lastDeploy: "2m ago",
-    uptime: "99.9%",
-    latency: "45ms",
-  },
-  {
-    id: "s2",
-    name: "slack-triage",
-    runtime: "Python",
-    status: "Healthy",
-    endpoint: "https://slack-triage.kora.site/mcp",
-    tools: 7,
-    lastDeploy: "11m ago",
-    uptime: "99.5%",
-    latency: "120ms",
-  },
-  {
-    id: "s3",
-    name: "notion-kb",
-    runtime: "TypeScript",
-    status: "Paused",
-    endpoint: "https://notion-kb.kora.site/mcp",
-    tools: 3,
-    lastDeploy: "1h ago",
-    uptime: "98.2%",
-    latency: "-",
-  },
-  {
-    id: "s4",
-    name: "linear-sync",
-    runtime: "Go",
-    status: "Healthy",
-    endpoint: "https://linear-sync.kora.site/mcp",
-    tools: 12,
-    lastDeploy: "3h ago",
-    uptime: "100%",
-    latency: "22ms",
-  },
-];
+const recentConversations = [
+  { id: "c1", title: "Build Free No-Code MCP SaaS", pinned: true },
+  { id: "c2", title: "SaaS Ideas for Startup Growth", pinned: true },
+  { id: "c3", title: "Advanced MCP Server Creation Platf...", pinned: false },
+  { id: "c4", title: "AI Business Growth Application Ideas", pinned: false },
+  { id: "c5", title: "Mastering Veo 3 Video Prompts", pinned: false },
+  { id: "c6", title: "Alter.AI Marketing Strategy Analysis", pinned: false },
+  { id: "c7", title: "Free Instagram Marketing Tools", pinned: false },
+  { id: "c8", title: "Gemini CLI Auto-Approve Not Working", pinned: false },
+  { id: "c9", title: "Update Incorrect Credit Card Email", pinned: false },
+  { id: "c10", title: "Office Word MCP Server Setup", pinned: false },
+] as const;
 
-function ServerCard({ server }: { server: (typeof serverCards)[0] }) {
-  const isHealthy = server.status === "Healthy";
-  
+const statusPhrases = [
+  "Systems nominal. Drama temporarily out of service.",
+  "All green lights. Catastrophe postponed until further notice.",
+  "Everything is stable, which feels suspicious.",
+  "No incidents detected. Yes, we checked twice.",
+  "Platform is humming. Coffee is still mandatory.",
+  "All systems normal. Expectations responsibly lowered.",
+  "Nothing is on fire. Yet. Progress.",
+  "Uptime excellent, ego calibrated, chaos deferred.",
+  "Diagnostics passed. Miracles not included.",
+  "Control center online. Panic button remains decorative.",
+  "Engines smooth. Deadlines less so.",
+  "Signals clean. Vibes professionally chaotic.",
+  "Performance healthy. Your inbox, probably not.",
+  "Telemetry crisp. Human decisions still in beta.",
+  "Everything responds instantly, unlike stakeholders.",
+  "Status: operational. Mood: politely sarcastic.",
+  "No alarms. Just ambition and mild overconfidence.",
+  "System ready. Consequences loading in background.",
+  "Servers synchronized. Sleep schedule unsynchronized.",
+  "All checks passed. Now let's pretend this was easy.",
+] as const;
+
+const phraseOrderStorageKey = "kora.dashboard.status-phrase-order.v1";
+const phraseCursorStorageKey = "kora.dashboard.status-phrase-cursor.v1";
+
+function createShuffledIndices(length: number) {
+  const order = Array.from({ length }, (_, index) => index);
+
+  for (let index = order.length - 1; index > 0; index -= 1) {
+    const randomIndex = Math.floor(Math.random() * (index + 1));
+    [order[index], order[randomIndex]] = [order[randomIndex], order[index]];
+  }
+
+  return order;
+}
+
+function parseStoredOrder(value: string | null, length: number) {
+  if (!value) return null;
+
+  try {
+    const parsed = JSON.parse(value);
+    if (!Array.isArray(parsed) || parsed.length !== length) return null;
+
+    const hasOnlyValidIndices = parsed.every(
+      (item) => Number.isInteger(item) && item >= 0 && item < length
+    );
+    if (!hasOnlyValidIndices) return null;
+    if (new Set(parsed).size !== length) return null;
+
+    return parsed as number[];
+  } catch {
+    return null;
+  }
+}
+
+function getNextStatusPhraseIndex(length: number) {
+  if (typeof window === "undefined") {
+    return 0;
+  }
+
+  let order =
+    parseStoredOrder(window.localStorage.getItem(phraseOrderStorageKey), length) ??
+    createShuffledIndices(length);
+
+  const storedCursor = Number.parseInt(
+    window.localStorage.getItem(phraseCursorStorageKey) ?? "0",
+    10
+  );
+  let cursor = Number.isNaN(storedCursor) ? 0 : storedCursor;
+  if (cursor < 0 || cursor >= order.length) {
+    cursor = 0;
+  }
+
+  const nextIndex = order[cursor] ?? 0;
+  cursor += 1;
+
+  if (cursor >= order.length) {
+    order = createShuffledIndices(length);
+    cursor = 0;
+  }
+
+  window.localStorage.setItem(phraseOrderStorageKey, JSON.stringify(order));
+  window.localStorage.setItem(phraseCursorStorageKey, String(cursor));
+
+  return nextIndex;
+}
+
+function DashboardSidebar({
+  isExpanded,
+  setIsExpanded,
+}: {
+  isExpanded: boolean;
+  setIsExpanded: (val: boolean) => void;
+}) {
+  const sidebarRef = useRef<HTMLDivElement>(null);
+
+  useGSAP(
+    () => {
+      if (!isExpanded) return;
+
+      gsap.fromTo(
+        ".sidebar-anim",
+        { opacity: 0, y: 8 },
+        { opacity: 1, y: 0, duration: 0.35, stagger: 0.04, ease: "power3.out" }
+      );
+
+      gsap.fromTo(
+        ".sidebar-icon",
+        { opacity: 0.65, scale: 0.9 },
+        { opacity: 1, scale: 1, duration: 0.28, stagger: 0.025, ease: "power2.out" }
+      );
+    },
+    { dependencies: [isExpanded], scope: sidebarRef }
+  );
+
   return (
-    <div className="group relative flex flex-col justify-between overflow-hidden rounded-[16px] border border-[#1a1a1a] bg-black p-6 transition-colors duration-300 hover:bg-[#050505]">
-      <div className="mb-6 flex items-start justify-between">
-        <div className="flex items-center gap-4">
-          <div className="flex h-11 w-11 items-center justify-center rounded-full border border-white/10 bg-white/5 text-white/80">
-             <Cpu className="h-5 w-5" />
-          </div>
-          <div>
-            <h3 className="text-[17px] font-medium leading-[1.3] text-white tracking-tight">{server.name}</h3>
-            <p className="text-[14px] text-white/55">{server.runtime}</p>
-          </div>
+    <aside
+      ref={sidebarRef}
+      className={cn(
+        "z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-white/[0.03] bg-[#0d0d0d] will-change-[flex-basis] transition-[flex-basis] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
+      )}
+      style={{ flexBasis: isExpanded ? 300 : 60 }}
+    >
+      {/* Top Header */}
+      <div className="flex h-14 w-full shrink-0 items-center px-2.5">
+        <button
+          onClick={() => setIsExpanded(!isExpanded)}
+          className="sidebar-anim flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-white/70 transition-colors hover:bg-white/5 hover:text-white"
+        >
+          <Menu size={20} className="sidebar-icon" />
+        </button>
+        <div
+          className={cn(
+            "ml-auto overflow-hidden transition-all duration-300 ease-out",
+            isExpanded ? "w-10 opacity-100" : "w-0 opacity-0 pointer-events-none"
+          )}
+        >
+          <button className="sidebar-anim flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-white/70 transition-colors hover:bg-white/5 hover:text-white">
+            <Search size={20} className="sidebar-icon" />
+          </button>
         </div>
-        <button className="text-white/40 hover:text-white transition-colors">
-            <MoreHorizontal className="h-5 w-5" />
+      </div>
+
+      <div className="flex-1 overflow-y-auto overscroll-contain px-2.5 py-2 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+        {/* New Chat Section */}
+        <div className="mb-2">
+          <button
+            className="sidebar-anim group relative flex h-10 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/90 transition-all hover:bg-white/[0.08]"
+          >
+            <span className="pointer-events-none absolute left-0 top-0 flex h-10 w-10 items-center justify-center">
+              <SquarePen size={20} className="sidebar-icon shrink-0" />
+            </span>
+            <span
+              className={cn(
+                "ml-10 truncate whitespace-nowrap pr-3 text-[14px] font-medium transition-all duration-300 ease-out",
+                isExpanded ? "max-w-[220px] translate-x-0 pl-3 opacity-100" : "max-w-0 -translate-x-1 pl-0 opacity-0"
+              )}
+            >
+              New chat
+            </span>
+          </button>
+        </div>
+
+        {/* MCP Servers */}
+        <div className="mb-6">
+          <button
+            className="sidebar-anim group relative flex h-10 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-all hover:bg-white/5 hover:text-white"
+          >
+              <span className="pointer-events-none absolute left-0 top-0 flex h-10 w-10 items-center justify-center">
+                <Server size={20} className="sidebar-icon shrink-0" />
+              </span>
+              <span
+                className={cn(
+                  "ml-10 truncate whitespace-nowrap pr-3 text-[14px] font-medium transition-all duration-300 ease-out",
+                  isExpanded ? "max-w-[220px] translate-x-0 pl-3 opacity-100" : "max-w-0 -translate-x-1 pl-0 opacity-0"
+                )}
+              >
+                MCP Servers
+              </span>
+          </button>
+        </div>
+
+        {/* Chats Section */}
+        <div
+          className={cn(
+            "sidebar-anim space-y-0.5 overflow-hidden transition-all duration-300 ease-out",
+            isExpanded ? "max-h-[1200px] opacity-100" : "pointer-events-none max-h-0 opacity-0"
+          )}
+        >
+          <h3 className="mb-2 px-3 text-[14px] font-semibold text-white/90">Chats</h3>
+          {recentConversations.map((chat) => (
+            <button
+              key={chat.id}
+              className="sidebar-anim group flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-left text-[14px] text-white/60 transition-colors hover:bg-white/5 hover:text-white overflow-hidden"
+            >
+              <span className="truncate pr-4 leading-relaxed">{chat.title}</span>
+              {chat.pinned && (
+                <Pin size={14} className="sidebar-icon shrink-0 text-white/20 group-hover:text-white/40" fill="currentColor" />
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Footer */}
+      <div className="mt-auto flex w-full shrink-0 justify-center border-t border-white/[0.03] p-2.5">
+        <button
+          className="sidebar-anim group relative flex h-11 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-colors hover:bg-white/5 hover:text-white"
+        >
+          <span className="pointer-events-none absolute left-0 top-0 flex h-11 w-10 items-center justify-center">
+            <Settings size={20} className="sidebar-icon shrink-0" />
+          </span>
+          <span
+            className={cn(
+              "ml-10 truncate whitespace-nowrap pr-3 text-[14px] font-medium transition-all duration-300 ease-out",
+              isExpanded ? "max-w-[220px] translate-x-0 pl-3 opacity-100" : "max-w-0 -translate-x-1 pl-0 opacity-0"
+            )}
+          >
+            Settings & help
+          </span>
         </button>
       </div>
-
-      <div className="grid grid-cols-3 gap-4 border-t border-[#1a1a1a] pt-5">
-        <div className="space-y-1.5">
-           <p className="text-[11px] font-medium uppercase tracking-wider text-white/40">Status</p>
-           <div className="flex items-center gap-2">
-             <span className="relative flex h-2 w-2">
-               {isHealthy && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>}
-               <span className={`relative inline-flex h-2 w-2 rounded-full ${isHealthy ? "bg-emerald-500" : "bg-amber-500"}`}></span>
-             </span>
-             <span className={`text-[13px] font-medium ${isHealthy ? "text-white/90" : "text-amber-500"}`}>{server.status}</span>
-           </div>
-        </div>
-        <div className="space-y-1.5">
-           <p className="text-[11px] font-medium uppercase tracking-wider text-white/40">Latency</p>
-           <p className="text-[13px] font-medium text-white/90 font-mono">{server.latency}</p>
-        </div>
-        <div className="space-y-1.5">
-           <p className="text-[11px] font-medium uppercase tracking-wider text-white/40">Uptime</p>
-           <p className="text-[13px] font-medium text-white/90 font-mono">{server.uptime}</p>
-        </div>
-      </div>
-    </div>
+    </aside>
   );
 }
 
@@ -155,39 +310,38 @@ function CommandBar() {
                 className={`flex h-9 w-9 items-center justify-center rounded-full transition-all duration-300 ${
                     value.trim() 
                     ? "bg-white text-black scale-100 opacity-100 shadow-[0_0_15px_rgba(255,255,255,0.2)]" 
-                    : "bg-white/5 text-white/20 scale-90 opacity-50 cursor-not-allowed"
+                    : "bg-white/10 text-white/45 scale-95 opacity-90 cursor-not-allowed"
                 }`}
             >
-                <ArrowRight className={`h-4 w-4 transition-transform duration-300 ${value.trim() ? "translate-x-0" : "-translate-x-1 opacity-0"}`} />
+                <ArrowRight className={`h-4 w-4 transition-all duration-300 ${value.trim() ? "translate-x-0 opacity-100" : "translate-x-0 opacity-70"}`} />
             </button>
         </div>
       </div>
       
-      <div className="mt-8 flex flex-wrap items-center justify-center gap-2">
-        {["Create new server", "Check health", "View logs", "List endpoints"].map((action, i) => (
-          <button
-            key={i}
-            className="buttery-bounce inline-flex h-8 items-center rounded-full border border-white/5 bg-white/[0.02] px-3.5 text-[12px] font-medium text-white/40 transition-all hover:border-white/10 hover:bg-white/[0.04] hover:text-white/80"
-          >
-            {action}
-          </button>
-        ))}
-      </div>
     </div>
   );
 }
 
 export default function DashboardPage() {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [isSidebarExpanded, setIsSidebarExpanded] = useState(false);
+  const [statusPhraseIndex] = useState(() => getNextStatusPhraseIndex(statusPhrases.length));
 
   useGSAP(
     () => {
       const tl = gsap.timeline();
-      
+
       tl.fromTo(
         ".hero-text",
         { opacity: 0, y: 30, filter: "blur(10px)" },
         { opacity: 1, y: 0, filter: "blur(0px)", duration: 1, ease: "power4.out", stagger: 0.15 }
+      );
+
+      tl.fromTo(
+        ".status-phrase",
+        { opacity: 0, y: 18, filter: "blur(8px)" },
+        { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.9, ease: "power3.out" },
+        "-=0.55"
       );
 
       tl.fromTo(
@@ -197,54 +351,28 @@ export default function DashboardPage() {
         "-=0.6"
       );
 
-      tl.fromTo(
-        ".content-fade",
-        { opacity: 0, y: 40 },
-        { opacity: 1, y: 0, duration: 0.8, ease: "power3.out", stagger: 0.1 },
-        "-=0.4"
-      );
     },
     { scope: containerRef }
   );
 
   return (
-    <div ref={containerRef} className="min-h-full w-full p-6 pb-20 sm:p-10 lg:p-14 max-w-[1600px] mx-auto">
-      <div className="mx-auto flex max-w-4xl flex-col items-center justify-center pt-8 sm:pt-16">
-        <h1 className="hero-text mb-4 text-center text-[40px] font-medium leading-[1.1] tracking-[-0.04em] text-white sm:text-[56px] lg:text-[64px]">
-          Good afternoon, <span className="font-serif-display text-white/90">Hemanth</span>
-        </h1>
-        <p className="hero-text mb-12 text-center text-[18px] leading-[1.5] text-white/60 max-w-xl">
-          System operational. All systems normal. <br className="hidden sm:block" />
-          Ready for your next command.
-        </p>
+    <div ref={containerRef} className="relative flex h-screen w-full bg-black overflow-hidden">
+      <DashboardSidebar isExpanded={isSidebarExpanded} setIsExpanded={setIsSidebarExpanded} />
 
-        <div className="command-bar w-full mb-20">
-            <CommandBar />
+      <main className="flex-1 h-full overflow-y-auto relative">
+        <div className="flex h-full w-full flex-col items-center justify-center px-6">
+          <h1 className="hero-text mb-4 text-center text-[40px] font-medium leading-[1.1] tracking-[-0.04em] text-white sm:text-[56px] lg:text-[64px]">
+            Good afternoon, <span className="font-serif-display text-white/90">Hemanth</span>
+          </h1>
+          <p className="status-phrase mb-12 max-w-xl text-center text-[18px] leading-[1.5] text-white/60 sm:text-[19px]">
+            {statusPhrases[statusPhraseIndex]}
+          </p>
+
+          <div className="command-bar w-full">
+              <CommandBar />
+          </div>
         </div>
-      </div>
-
-      <div className="mx-auto w-full space-y-20">
-        
-        {/* Servers Section */}
-        <section className="content-fade">
-            <div className="mb-8 flex items-end justify-between border-b border-[#1a1a1a] pb-6">
-                <div>
-                    <h2 className="text-[24px] font-medium leading-[1.2] tracking-[-0.02em] text-white">Active Runtimes</h2>
-                    <p className="mt-1 text-[15px] text-white/55">Manage your deployed MCP agents</p>
-                </div>
-                <button className="buttery-bounce inline-flex h-11 items-center gap-2 rounded-full border border-white/15 bg-white/[0.03] px-5 text-[15px] font-semibold text-white hover:bg-white/[0.08] transition-colors">
-                    <Plus className="h-4 w-4" />
-                    <span>Deploy New</span>
-                </button>
-            </div>
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-                {serverCards.map((server, i) => (
-                    <ServerCard key={server.id} server={server} />
-                ))}
-            </div>
-        </section>
-      </div>
+      </main>
     </div>
   );
 }
-
