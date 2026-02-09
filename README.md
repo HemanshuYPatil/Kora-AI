@@ -1,6 +1,6 @@
 # Kora Web
 
-Kora web app built with Next.js. Authentication is handled with NextAuth (credentials + optional GitHub OAuth), and waitlist intent persistence is handled by Convex.
+Kora web app built with Next.js. Authentication is handled with NextAuth (credentials + optional GitHub OAuth). Waitlist and chat data persistence are handled by Convex.
 
 ## Prerequisites
 
@@ -22,11 +22,14 @@ pnpm install
 cp .env.example .env.local
 ```
 
-3. Fill auth and Convex values in `.env.local`:
+3. Fill auth, Convex, OpenRouter, and encryption values in `.env.local`:
 - `NEXTAUTH_URL`
 - `NEXTAUTH_SECRET`
 - `CONVEX_SERVER_MUTATION_SECRET`
 - `NEXT_PUBLIC_CONVEX_URL`
+- `OPENROUTER_FREE_API_KEY`
+- `OPENROUTER_MODEL` (optional)
+- `CHAT_ENCRYPTION_KEY`
 
 4. Generate secure secrets if needed:
 
@@ -74,6 +77,18 @@ pnpm dev
   - `expiresAt`
   - `revokedAt`
   - `provider`
+- `chatThreads`
+  - `userId`
+  - `titleCiphertext`
+  - `createdAt`
+  - `updatedAt`
+  - `lastMessageAt`
+- `chatMessages`
+  - `threadId`
+  - `userId`
+  - `role`
+  - `ciphertext`
+  - `createdAt`
 
 ## Auth Notes
 
@@ -82,3 +97,10 @@ pnpm dev
 - Auth mutations/queries are gated by `CONVEX_SERVER_MUTATION_SECRET` and only called from server routes/callbacks.
 - GitHub sign-in is optional and enabled only when `AUTH_GITHUB_ID`, `AUTH_GITHUB_SECRET`, and `NEXT_PUBLIC_AUTH_GITHUB_ENABLED=true` are set.
 - The landing `AuthModal` records login/signup intent in Convex before authenticating.
+
+## Chat Notes
+
+- Dashboard chat uses OpenRouter via server route (`/api/chat/stream`) with live SSE token streaming.
+- Chat rows in Convex are encrypted at rest with AES-256-GCM before insert.
+- Encryption keys are derived per user from `CHAT_ENCRYPTION_KEY`, so each user gets isolated message encryption.
+- Thread/message API routes enforce authenticated user ownership before decrypting or returning data.

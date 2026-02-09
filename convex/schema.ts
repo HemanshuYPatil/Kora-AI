@@ -34,4 +34,20 @@ export default defineSchema({
   })
     .index("by_session_token_hash", ["sessionTokenHash"])
     .index("by_user_id", ["userId"]),
+  chatThreads: defineTable({
+    userId: v.id("authUsers"),
+    titleCiphertext: v.string(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    lastMessageAt: v.number(),
+  }).index("by_user_updated", ["userId", "updatedAt"]),
+  chatMessages: defineTable({
+    threadId: v.id("chatThreads"),
+    userId: v.id("authUsers"),
+    role: v.union(v.literal("user"), v.literal("assistant"), v.literal("system")),
+    ciphertext: v.string(),
+    createdAt: v.number(),
+  })
+    .index("by_thread_created", ["threadId", "createdAt"])
+    .index("by_user_created", ["userId", "createdAt"]),
 });

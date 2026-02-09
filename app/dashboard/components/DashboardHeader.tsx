@@ -18,9 +18,9 @@ const navTabs = [
 
 function getViewHref(view: string) {
   if (view === "servers") {
-    return "/dashboard";
+    return "/chat";
   }
-  return `/dashboard?view=${view}`;
+  return `/chat?view=${view}`;
 }
 
 export function DashboardHeader({ name, image }: DashboardHeaderProps) {
