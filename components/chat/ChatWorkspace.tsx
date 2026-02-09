@@ -1,12 +1,14 @@
 ﻿"use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { gsap, useGSAP } from "@/lib/gsap";
 import {
   Plus,
   ArrowUp,
   ArrowDown,
+  ArrowLeft,
   Check,
   ChevronDown,
   Menu,
@@ -15,7 +17,6 @@ import {
   Server,
   Pin,
   Settings,
-  CircleUserRound,
   MessageSquareText,
   LifeBuoy,
   MoreHorizontal,
@@ -634,7 +635,7 @@ function AssistantCodeBlock({
   }, [copied]);
 
   return (
-    <div className="kora-code-block overflow-hidden rounded-xl border border-white/10 bg-[#111214]">
+    <div className="kora-code-block w-full overflow-hidden rounded-xl border border-white/10 bg-[#111214]">
       <div className="flex items-center justify-between border-b border-white/10 bg-[#0d0f12] px-3 py-2">
         <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-white/58">{languageLabel}</span>
         <button
@@ -647,9 +648,9 @@ function AssistantCodeBlock({
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <pre className="no-scrollbar max-h-[24rem] overflow-auto px-3 py-3 text-[13px] leading-[1.6]">
+      <pre className="px-3 py-3 text-[13px] leading-[1.6]">
         <code
-          className="hljs block w-max min-w-full whitespace-pre font-[ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation_Mono,Courier_New,monospace]"
+          className="hljs block w-full whitespace-pre-wrap break-words font-[ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation_Mono,Courier_New,monospace]"
           dangerouslySetInnerHTML={{
             __html: codeHtml,
           }}
@@ -717,9 +718,31 @@ const webSearchExecution = {
   ],
 } as const;
 
-const chatWidthClass = "max-w-[820px]";
-const composerWidthClass = chatWidthClass;
+const chatWidthClass = "max-w-[780px]";
+const composerWidthClass = "max-w-[790px]";
+const expandedSidebarWidth = 292;
+const collapsedSidebarWidth = 62;
 const SIDEBAR_REFRESH_INTERVAL_MS = 5_000;
+const settingsSections = [
+  { id: "general", label: "General" },
+  { id: "account", label: "Account" },
+  { id: "privacy", label: "Privacy" },
+  { id: "billing", label: "Billing" },
+  { id: "capabilities", label: "Capabilities" },
+  { id: "connectors", label: "Connectors" },
+  { id: "claude-code", label: "Claude Code" },
+] as const;
+const settingsWorkFunctions = [
+  "Engineering",
+  "Design",
+  "Product",
+  "Marketing",
+  "Operations",
+  "Student",
+] as const;
+
+type WorkspaceView = "chat" | "settings";
+type SettingsSectionId = (typeof settingsSections)[number]["id"];
 
 type LoadThreadsOptions = {
   preferredThreadId?: string | null;
@@ -916,6 +939,7 @@ function DashboardSidebar({
   isLoading,
   onSelectConversation,
   onNewChat,
+  isSettingsView,
 }: {
   isExpanded: boolean;
   setIsExpanded: (val: boolean) => void;
@@ -923,6 +947,7 @@ function DashboardSidebar({
   isLoading: boolean;
   onSelectConversation: (id: string) => void;
   onNewChat: () => void;
+  isSettingsView: boolean;
 }) {
   const sidebarRef = useRef<HTMLDivElement>(null);
   const hasRecentConversations = conversations.length > 0;
@@ -952,14 +977,14 @@ function DashboardSidebar({
     <aside
       ref={sidebarRef}
       className={cn(
-        "z-40 flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-r border-white/[0.03] bg-[#0d0d0d] will-change-[flex-basis] transition-[flex-basis] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
+        "z-40 flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-r border-white/[0.05] bg-[#101012] will-change-[flex-basis] transition-[flex-basis] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
       )}
-      style={{ flexBasis: isExpanded ? 300 : 60 }}
+      style={{ flexBasis: isExpanded ? expandedSidebarWidth : collapsedSidebarWidth }}
     >
-      <div className="flex h-14 w-full shrink-0 items-center px-2.5">
+      <div className="flex h-[58px] w-full shrink-0 items-center px-2.5">
         <button
           onClick={() => setIsExpanded(!isExpanded)}
-          className="sidebar-anim buttery-bounce flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-white/70 transition-colors hover:bg-white/5 hover:text-white"
+          className="sidebar-anim buttery-bounce flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-white/72 transition-colors hover:bg-white/6 hover:text-white"
         >
           <Menu size={20} className="sidebar-icon buttery-bounce" />
         </button>
@@ -972,7 +997,7 @@ function DashboardSidebar({
         >
           <button
             type="button"
-            className="sidebar-anim buttery-bounce flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-white/70 transition-colors hover:bg-white/5 hover:text-white"
+            className="sidebar-anim buttery-bounce flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-white/70 transition-colors hover:bg-white/6 hover:text-white"
           >
             <Search size={20} className="sidebar-icon buttery-bounce" />
           </button>
@@ -984,14 +1009,14 @@ function DashboardSidebar({
           <button
             type="button"
             onClick={onNewChat}
-            className="sidebar-anim buttery-bounce group relative flex h-10 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/90 transition-all hover:bg-white/[0.08]"
+            className="sidebar-anim buttery-bounce group relative flex h-11 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/92 transition-all hover:bg-white/[0.08]"
           >
-            <span className="pointer-events-none absolute left-0 top-0 flex h-10 w-10 items-center justify-center">
+            <span className="pointer-events-none absolute left-0 top-0 flex h-11 w-10 items-center justify-center">
               <SquarePen size={20} className="sidebar-icon buttery-bounce shrink-0" />
             </span>
             <span
               className={cn(
-                "ml-10 truncate whitespace-nowrap pr-3 text-[14px] font-medium",
+                "ml-10 truncate whitespace-nowrap pr-3 text-[15px] font-medium",
                 sidebarTransitionClass,
                 isExpanded ? "max-w-[220px] translate-x-0 pl-3 opacity-100" : "max-w-0 -translate-x-1 pl-0 opacity-0"
               )}
@@ -1004,14 +1029,14 @@ function DashboardSidebar({
         <div className={cn(hasRecentConversations ? "mb-6" : "mb-2")}>
           <button
             type="button"
-            className="sidebar-anim buttery-bounce group relative flex h-10 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-all hover:bg-white/5 hover:text-white"
+            className="sidebar-anim buttery-bounce group relative flex h-11 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/72 transition-all hover:bg-white/6 hover:text-white"
           >
-            <span className="pointer-events-none absolute left-0 top-0 flex h-10 w-10 items-center justify-center">
+            <span className="pointer-events-none absolute left-0 top-0 flex h-11 w-10 items-center justify-center">
               <Server size={20} className="sidebar-icon buttery-bounce shrink-0" />
             </span>
             <span
               className={cn(
-                "ml-10 truncate whitespace-nowrap pr-3 text-[14px] font-medium",
+                "ml-10 truncate whitespace-nowrap pr-3 text-[15px] font-medium",
                 sidebarTransitionClass,
                 isExpanded ? "max-w-[220px] translate-x-0 pl-3 opacity-100" : "max-w-0 -translate-x-1 pl-0 opacity-0"
               )}
@@ -1029,21 +1054,21 @@ function DashboardSidebar({
               isExpanded ? "max-h-[1200px] opacity-100" : "pointer-events-none max-h-0 opacity-0"
             )}
           >
-            <h3 className="mb-2 px-3 text-[14px] font-semibold text-white/90">Chats</h3>
+            <h3 className="mb-2 px-3 text-[13px] font-semibold text-white/58">Recents</h3>
             {conversations.map((chat) => (
               <div
                 key={chat.id}
                 className={cn(
-                  "sidebar-anim group flex w-full items-center rounded-xl text-[14px] transition-colors hover:bg-white/5 hover:text-white",
+                  "sidebar-anim group flex min-h-11 w-full items-center rounded-xl text-[15px] transition-colors hover:bg-white/6 hover:text-white",
                   chat.active ? "bg-white/[0.08] text-white" : "text-white/60"
                 )}
               >
                 <button
                   type="button"
                   onClick={() => onSelectConversation(chat.id)}
-                  className="buttery-bounce min-w-0 flex-1 cursor-pointer px-3 py-2 text-left"
+                  className="buttery-bounce min-w-0 flex-1 cursor-pointer px-3 py-2.5 text-left"
                 >
-                  <span className="block truncate pr-2 leading-relaxed">{chat.title}</span>
+                  <span className="block truncate pr-2 leading-[1.35]">{chat.title}</span>
                 </button>
 
                 <div className="flex items-center gap-1 pr-1.5">
@@ -1070,19 +1095,23 @@ function DashboardSidebar({
                       side="bottom"
                       sideOffset={6}
                       collisionPadding={10}
-                      className="w-40 border-white/10 bg-[#111111] p-1 text-white shadow-[0_14px_34px_rgba(0,0,0,0.45)] data-[state=open]:animate-none data-[state=closed]:animate-none"
+                      className="w-56 rounded-2xl border border-white/12 bg-[#171717]/95 p-1.5 text-white shadow-[0_18px_46px_rgba(0,0,0,0.5)] backdrop-blur-xl data-[state=open]:animate-none data-[state=closed]:animate-none"
                     >
-                      <DropdownMenuItem className="cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-white/85 focus:bg-white/[0.08] focus:text-white">
-                        <Pencil className="mr-2 h-4 w-4" />
+                      <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white">
+                        <Pin className="mr-2 h-4 w-4 text-white" />
+                        <span>{chat.pinned ? "Unpin chat" : "Pin chat"}</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white">
+                        <Pencil className="mr-2 h-4 w-4 text-white" />
                         <span>Rename</span>
                       </DropdownMenuItem>
-                      <DropdownMenuItem className="cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-white/85 focus:bg-white/[0.08] focus:text-white">
-                        <Share2 className="mr-2 h-4 w-4" />
+                      <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white">
+                        <Share2 className="mr-2 h-4 w-4 text-white" />
                         <span>Share</span>
                       </DropdownMenuItem>
-                      <DropdownMenuSeparator className="bg-white/10" />
-                      <DropdownMenuItem className="cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-red-400 focus:bg-red-500/10 focus:text-red-300">
-                        <Trash2 className="mr-2 h-4 w-4" />
+                      <DropdownMenuSeparator className="my-1 bg-white/10" />
+                      <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[13px] text-red-400 focus:border-red-500/20 focus:bg-red-500/10 focus:text-red-300">
+                        <Trash2 className="mr-2 h-4 w-4 text-white" />
                         <span>Delete</span>
                       </DropdownMenuItem>
                     </DropdownMenuContent>
@@ -1106,20 +1135,23 @@ function DashboardSidebar({
         )}
       </div>
 
-      <div className="mt-auto flex w-full shrink-0 justify-center border-t border-white/[0.03] p-2.5">
+      <div className="mt-auto flex w-full shrink-0 justify-center border-t border-white/[0.05] p-2.5">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
               type="button"
               aria-label="Open settings and help menu"
-              className="sidebar-anim buttery-bounce group relative flex h-10 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-all hover:bg-white/5 hover:text-white data-[state=open]:bg-white/[0.08] data-[state=open]:text-white"
+              className={cn(
+                "sidebar-anim buttery-bounce group relative flex h-11 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-all hover:bg-white/6 hover:text-white data-[state=open]:bg-white/[0.08] data-[state=open]:text-white",
+                isSettingsView && "bg-white/[0.08] text-white"
+              )}
             >
-              <span className="pointer-events-none absolute left-0 top-0 flex h-10 w-10 items-center justify-center">
+              <span className="pointer-events-none absolute left-0 top-0 flex h-11 w-10 items-center justify-center">
                 <Settings size={20} className="sidebar-icon buttery-bounce shrink-0" />
               </span>
               <span
                 className={cn(
-                  "ml-10 truncate whitespace-nowrap pr-3 text-[14px] font-medium",
+                  "ml-10 truncate whitespace-nowrap pr-3 text-[15px] font-medium",
                   sidebarTransitionClass,
                   isExpanded ? "max-w-[220px] translate-x-0 pl-3 opacity-100" : "max-w-0 -translate-x-1 pl-0 opacity-0"
                 )}
@@ -1133,22 +1165,23 @@ function DashboardSidebar({
             align={isExpanded ? "start" : "center"}
             sideOffset={8}
             collisionPadding={10}
-            className="w-44 border-white/10 bg-[#111111] p-1 text-white shadow-[0_14px_34px_rgba(0,0,0,0.45)]"
+            className="w-60 rounded-2xl border border-white/12 bg-[#171717]/95 p-1.5 text-white shadow-[0_18px_46px_rgba(0,0,0,0.5)] backdrop-blur-xl"
           >
-            <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-white/85 focus:bg-white/[0.08] focus:text-white">
-              <Settings className="mr-2 h-4 w-4 text-white/70" />
-              <span>Settings</span>
+            <DropdownMenuItem
+              asChild
+              className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white"
+            >
+              <Link href="/settings" className="flex items-center">
+                <Settings className="mr-2 h-4 w-4 text-white/70" />
+                <span>Settings</span>
+              </Link>
             </DropdownMenuItem>
-            <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-white/85 focus:bg-white/[0.08] focus:text-white">
-              <CircleUserRound className="mr-2 h-4 w-4 text-white/70" />
-              <span>Account</span>
-            </DropdownMenuItem>
-            <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-white/85 focus:bg-white/[0.08] focus:text-white">
+            <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white">
               <MessageSquareText className="mr-2 h-4 w-4 text-white/70" />
               <span>Feedback</span>
             </DropdownMenuItem>
-            <DropdownMenuSeparator className="bg-white/10" />
-            <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-white/85 focus:bg-white/[0.08] focus:text-white">
+            <DropdownMenuSeparator className="my-1 bg-white/10" />
+            <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white">
               <LifeBuoy className="mr-2 h-4 w-4 text-white/70" />
               <span>Help center</span>
             </DropdownMenuItem>
@@ -1163,10 +1196,12 @@ function ChatMessageItem({
   message,
   onRepeat,
   isGenerating = false,
+  rowClassName,
 }: {
   message: MessageRecord;
   onRepeat: (text: string) => void;
   isGenerating?: boolean;
+  rowClassName?: string;
 }) {
   const isUser = message.role === "user";
   const [animatedText, setAnimatedText] = useState(message.text);
@@ -1217,15 +1252,15 @@ function ChatMessageItem({
   };
 
   return (
-    <div className={cn("chat-row flex", isUser ? "justify-end" : "justify-start")}>
-      <div className={cn("group flex max-w-[760px] flex-col", isUser ? "items-end" : "items-start")}>
+    <div className={cn("chat-row flex", isUser ? "justify-end" : "justify-start", rowClassName)}>
+      <div className={cn("group flex max-w-[760px] flex-col", isUser ? "items-end" : "w-full items-start")}>
         {isUser ? (
           <div className="max-w-[430px] rounded-2xl border border-white/10 bg-[#282A2C] px-4 py-2.5 text-[15px] font-medium leading-[1.45] text-white">
             {message.text}
           </div>
         ) : (
-          <div className={cn("max-w-[760px]", hideUntilFirstToken && "h-0 overflow-hidden opacity-0")}>
-            <div className="space-y-2.5 text-[16px] leading-[1.65] text-white/90">
+          <div className={cn("w-full max-w-[760px]", hideUntilFirstToken && "h-0 overflow-hidden opacity-0")}>
+            <div className="w-full space-y-2.5 text-[16px] leading-[1.65] text-white/90">
               {assistantBlocks.map((block) => {
                 if (block.kind === "paragraph") {
                   return (
@@ -1257,7 +1292,7 @@ function ChatMessageItem({
                   return (
                     <div
                       key={block.id}
-                      className="overflow-hidden rounded-2xl border border-white/12 bg-[linear-gradient(180deg,rgba(255,255,255,0.035),rgba(255,255,255,0.015))]"
+                      className="w-full overflow-hidden rounded-2xl border border-white/12 bg-[linear-gradient(180deg,rgba(255,255,255,0.035),rgba(255,255,255,0.015))]"
                     >
                       <div className="no-scrollbar max-h-[23rem] overflow-auto">
                         <table
@@ -1376,6 +1411,339 @@ function ChatMessageItem({
         )}
       </div>
     </div>
+  );
+}
+
+function ChatLoadingIndicator({
+  label,
+  variant = "subtle",
+  className,
+}: {
+  label: string;
+  variant?: "thinking" | "subtle";
+  className?: string;
+}) {
+  const isThinking = variant === "thinking";
+
+  return (
+    <div className={cn("chat-row", className)}>
+      <div
+        role="status"
+        aria-live="polite"
+        className={cn(
+          "inline-flex items-center gap-2.5 rounded-2xl border px-3.5 py-2 backdrop-blur-sm transition-colors",
+          isThinking
+            ? "border-white/12 bg-[#17181a]/92 text-white/80"
+            : "border-white/10 bg-[#151618]/78 text-white/62"
+        )}
+      >
+        <span className="inline-flex h-3.5 items-end gap-[3px]" aria-hidden="true">
+          <span className="h-2 w-[3px] rounded-full bg-white/45 animate-pulse [animation-delay:-0.3s]" />
+          <span className="h-3 w-[3px] rounded-full bg-white/62 animate-pulse [animation-delay:-0.15s]" />
+          <span className="h-2.5 w-[3px] rounded-full bg-white/78 animate-pulse" />
+        </span>
+        <span className={cn("text-[12px] font-medium tracking-[0.01em]", isThinking ? "text-white/80" : "text-white/62")}>
+          {label}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function SettingsWorkspacePanel({
+  onBackToChat,
+  scrollViewportRef,
+}: {
+  onBackToChat: () => void;
+  scrollViewportRef: { current: HTMLElement | null };
+}) {
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>("general");
+  const [fullName, setFullName] = useState("Hemanshu");
+  const [preferredName, setPreferredName] = useState("Hemanshu");
+  const [workFunction, setWorkFunction] = useState("");
+  const [responsePreferences, setResponsePreferences] = useState("");
+  const [notifyOnResponse, setNotifyOnResponse] = useState(false);
+  const navRef = useRef<HTMLDivElement>(null);
+  const sectionRefs = useRef<Record<SettingsSectionId, HTMLDivElement | null>>({
+    general: null,
+    account: null,
+    privacy: null,
+    billing: null,
+    capabilities: null,
+    connectors: null,
+    "claude-code": null,
+  });
+
+  const initials = useMemo(() => {
+    const tokens = fullName
+      .trim()
+      .split(/\s+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (tokens.length === 0) return "U";
+    if (tokens.length === 1) return tokens[0]?.slice(0, 1).toUpperCase() ?? "U";
+    return `${tokens[0]?.slice(0, 1) ?? ""}${tokens[1]?.slice(0, 1) ?? ""}`.toUpperCase();
+  }, [fullName]);
+
+  const inputClassName =
+    "h-11 w-full rounded-xl border border-white/10 bg-[#171717] px-3 text-[15px] text-white outline-none placeholder:text-white/35 focus:border-white/10 focus:bg-[#171717]";
+  const sectionCardClass = "rounded-2xl border border-white/10 bg-white/[0.02] p-6 sm:p-8";
+
+  const setSectionRef = useCallback(
+    (sectionId: SettingsSectionId) => (node: HTMLDivElement | null) => {
+      sectionRefs.current[sectionId] = node;
+    },
+    []
+  );
+
+  const scrollToSection = useCallback((sectionId: SettingsSectionId) => {
+    const target = sectionRefs.current[sectionId];
+    if (!target) return;
+    setActiveSection(sectionId);
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, []);
+
+  useEffect(() => {
+    const root = scrollViewportRef.current;
+    if (!root) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visibleEntries = entries
+          .filter((entry) => entry.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
+
+        const topVisible = visibleEntries[0]?.target as HTMLElement | undefined;
+        const sectionId = topVisible?.dataset.section as SettingsSectionId | undefined;
+        if (sectionId) {
+          setActiveSection(sectionId);
+        }
+      },
+      {
+        root,
+        threshold: [0.2, 0.45, 0.7],
+        rootMargin: "-10% 0px -55% 0px",
+      }
+    );
+
+    (Object.keys(sectionRefs.current) as SettingsSectionId[]).forEach((id) => {
+      const node = sectionRefs.current[id];
+      if (node) observer.observe(node);
+    });
+
+    return () => observer.disconnect();
+  }, [scrollViewportRef]);
+
+  useEffect(() => {
+    const activeButton = navRef.current?.querySelector<HTMLButtonElement>(`button[data-nav-id="${activeSection}"]`);
+    activeButton?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+  }, [activeSection]);
+
+  return (
+    <section className="mx-auto w-full max-w-[1120px] px-2 pb-8 pt-6 sm:px-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-[38px] font-semibold tracking-tight text-white/92 sm:text-[42px]">Settings</h1>
+        <button
+          type="button"
+          onClick={onBackToChat}
+          className="inline-flex items-center gap-2 rounded-lg border border-white/12 bg-white/[0.03] px-3 py-2 text-[13px] font-medium text-white/78"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back to chat
+        </button>
+      </div>
+
+      <div className="mt-8 grid gap-8 lg:grid-cols-[220px_minmax(0,1fr)]">
+        <aside className="lg:sticky lg:top-6 lg:self-start">
+          <nav
+            ref={navRef}
+            className="no-scrollbar flex gap-1 overflow-x-auto pb-1 lg:max-h-[calc(100vh-11rem)] lg:flex-col lg:overflow-y-auto lg:overflow-x-hidden lg:pb-0"
+          >
+            {settingsSections.map((section) => (
+              <button
+                key={section.id}
+                data-nav-id={section.id}
+                type="button"
+                onClick={() => scrollToSection(section.id)}
+                className={cn(
+                  "inline-flex min-w-max items-center rounded-lg px-3 py-2.5 text-left text-[15px] font-medium lg:flex lg:w-full lg:min-w-0",
+                  activeSection === section.id ? "bg-black text-white" : "text-white/68"
+                )}
+              >
+                {section.label}
+              </button>
+            ))}
+          </nav>
+        </aside>
+
+        <div className="space-y-6 sm:space-y-8">
+          <div ref={setSectionRef("general")} data-section="general" className={sectionCardClass}>
+            <section>
+              <h2 className="text-[30px] font-semibold tracking-tight text-white/92 sm:text-[34px]">General</h2>
+              <p className="mt-1 text-[14px] text-white/52">Profile preferences and response defaults.</p>
+
+              <div className="mt-5 grid gap-4 xl:grid-cols-2">
+                <label className="block">
+                  <span className="mb-2 block text-[15px] font-medium text-white/78">Full name</span>
+                  <div className="flex h-11 items-center rounded-xl border border-white/10 bg-[#171717] pl-2 pr-3">
+                    <span className="mr-2 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/20 bg-[#242424] text-[12px] font-semibold text-white/88">
+                      {initials}
+                    </span>
+                    <input
+                      value={fullName}
+                      onChange={(event) => setFullName(event.target.value)}
+                      className="h-full w-full bg-transparent text-[15px] text-white outline-none placeholder:text-white/35"
+                      placeholder="Enter full name"
+                    />
+                  </div>
+                </label>
+
+                <label className="block">
+                  <span className="mb-2 block text-[15px] font-medium text-white/78">What should Kora call you?</span>
+                  <input
+                    value={preferredName}
+                    onChange={(event) => setPreferredName(event.target.value)}
+                    className={inputClassName}
+                    placeholder="Enter preferred name"
+                  />
+                </label>
+              </div>
+
+              <label className="mt-5 block">
+                <span className="mb-2 block text-[15px] font-medium text-white/78">What best describes your work?</span>
+                <div className="relative">
+                  <select
+                    value={workFunction}
+                    onChange={(event) => setWorkFunction(event.target.value)}
+                    className={`${inputClassName} appearance-none pr-10`}
+                  >
+                    <option value="" disabled>
+                      Select your work function
+                    </option>
+                    {settingsWorkFunctions.map((option) => (
+                      <option key={option} value={option}>
+                        {option}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/40" />
+                </div>
+              </label>
+
+              <label className="mt-5 block">
+                <span className="mb-1.5 block text-[15px] font-medium text-white/78">
+                  What personal preferences should Kora consider in responses?
+                </span>
+                <span className="mb-2.5 block text-[14px] text-white/52">
+                  Preferences apply to all chats and help keep answers aligned with your style.
+                </span>
+                <textarea
+                  rows={4}
+                  value={responsePreferences}
+                  onChange={(event) => setResponsePreferences(event.target.value)}
+                  placeholder="e.g. Ask clarifying questions before detailed answers."
+                  className="w-full resize-none rounded-xl border border-white/10 bg-[#171717] px-3 py-2.5 text-[15px] text-white outline-none placeholder:text-white/35 focus:border-white/10 focus:bg-[#171717]"
+                />
+              </label>
+            </section>
+
+            <div className="my-8 h-px bg-white/10" />
+
+            <section>
+              <h3 className="text-[30px] font-semibold tracking-tight text-white/92">Notifications</h3>
+              <div className="mt-5 flex items-center justify-between gap-6 rounded-xl border border-white/10 px-1 py-1">
+                <div>
+                  <p className="text-[16px] font-semibold text-white/90">Response completions</p>
+                  <p className="mt-1 max-w-[760px] text-[14px] leading-relaxed text-white/56">
+                    Get notified when a response finishes. Useful for longer tasks and multi-step tool execution.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={notifyOnResponse}
+                  onClick={() => setNotifyOnResponse((current) => !current)}
+                  className={cn(
+                    "relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border",
+                    notifyOnResponse ? "border-white/35 bg-white/85" : "border-white/15 bg-black"
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "inline-block h-5 w-5 rounded-full",
+                      notifyOnResponse ? "translate-x-[1.45rem] bg-black" : "translate-x-1 bg-white"
+                    )}
+                  />
+                </button>
+              </div>
+            </section>
+
+            <div className="my-8 h-px bg-white/10" />
+
+            <section>
+              <h3 className="text-[30px] font-semibold tracking-tight text-white/92">Appearance</h3>
+              <p className="mt-1 text-[14px] text-white/56">Dark mode is currently the only available appearance.</p>
+
+              <div className="mt-4 rounded-xl border border-white/12 bg-white/[0.03] px-4 py-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[14px] font-semibold text-white/92">Dark mode</span>
+                    <Check className="h-3.5 w-3.5 text-white/85" />
+                  </div>
+                  <span className="rounded-full border border-white/15 bg-black px-2 py-0.5 text-[11px] font-medium text-white/65">
+                    Active
+                  </span>
+                </div>
+                <p className="mt-1 text-[12px] text-white/50">Matches the current workspace theme.</p>
+              </div>
+            </section>
+          </div>
+
+          <div ref={setSectionRef("account")} data-section="account" className={sectionCardClass}>
+            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Account</h2>
+            <p className="mt-2 text-[14px] leading-relaxed text-white/58">
+              Manage identity, security settings, and connected account metadata.
+            </p>
+          </div>
+
+          <div ref={setSectionRef("privacy")} data-section="privacy" className={sectionCardClass}>
+            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Privacy</h2>
+            <p className="mt-2 text-[14px] leading-relaxed text-white/58">
+              Control data visibility and retention preferences for your workspace.
+            </p>
+          </div>
+
+          <div ref={setSectionRef("billing")} data-section="billing" className={sectionCardClass}>
+            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Billing</h2>
+            <p className="mt-2 text-[14px] leading-relaxed text-white/58">
+              Subscription details, payment methods, and invoice history.
+            </p>
+          </div>
+
+          <div ref={setSectionRef("capabilities")} data-section="capabilities" className={sectionCardClass}>
+            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Capabilities</h2>
+            <p className="mt-2 text-[14px] leading-relaxed text-white/58">
+              Enable or disable advanced workspace capabilities.
+            </p>
+          </div>
+
+          <div ref={setSectionRef("connectors")} data-section="connectors" className={sectionCardClass}>
+            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Connectors</h2>
+            <p className="mt-2 text-[14px] leading-relaxed text-white/58">
+              Integrations and external services connected to your workspace.
+            </p>
+          </div>
+
+          <div ref={setSectionRef("claude-code")} data-section="claude-code" className={sectionCardClass}>
+            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Claude Code</h2>
+            <p className="mt-2 text-[14px] leading-relaxed text-white/58">
+              Configure coding preferences and code-assistant behavior.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -1544,7 +1912,7 @@ function ChatComposer({
   const [isFocused, setIsFocused] = useState(false);
   const composerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const maxTextareaHeight = 140;
+  const maxTextareaHeight = 152;
 
   useEffect(() => {
     if (!textareaRef.current) return;
@@ -1573,7 +1941,7 @@ function ChatComposer({
   return (
     <div
       ref={composerRef}
-      className="flex min-h-[92px] flex-col rounded-2xl border border-white/10 bg-[#171717]/90 px-4 pb-3 pt-3 backdrop-blur-xl"
+      className="flex min-h-[104px] flex-col rounded-[24px] border border-white/12 bg-[#17181a]/92 px-5 pb-3.5 pt-3.5 backdrop-blur-xl"
     >
       <textarea
         ref={textareaRef}
@@ -1596,22 +1964,22 @@ function ChatComposer({
         onFocus={() => setIsFocused(true)}
         onBlur={() => setIsFocused(false)}
         placeholder={isHero ? "How can I help you today?" : "Message Kora AI"}
-        className="min-h-[34px] max-h-[140px] w-full resize-none bg-transparent text-[16px] leading-relaxed text-white placeholder:text-white/50 focus:outline-none [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+        className="min-h-[40px] max-h-[152px] w-full resize-none bg-transparent text-[16px] leading-relaxed text-white placeholder:text-white/46 focus:outline-none [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
       />
 
-      <div className="mt-auto flex items-center justify-between pt-2">
+      <div className="mt-auto flex items-center justify-between pt-2.5">
         <button
           type="button"
-          className="buttery-bounce inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/65 transition-colors hover:bg-white/10 hover:text-white"
+          className="buttery-bounce inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/62 transition-colors hover:bg-white/10 hover:text-white"
           aria-label="Attach tool input"
         >
-          <Plus className="h-3.5 w-3.5" />
+          <Plus className="h-4 w-4" />
         </button>
 
         <div className="flex items-center gap-2">
           <button
             type="button"
-            className="buttery-bounce inline-flex h-7 cursor-pointer items-center rounded-full px-2.5 text-[11.5px] font-medium text-white/65 transition-colors hover:bg-white/10 hover:text-white"
+            className="buttery-bounce inline-flex h-8 cursor-pointer items-center rounded-full px-3 text-[12px] font-medium text-white/62 transition-colors hover:bg-white/10 hover:text-white"
           >
             OpenRouter
           </button>
@@ -1620,7 +1988,7 @@ function ChatComposer({
             onClick={onSend}
             disabled={!value.trim() || isSending}
             className={cn(
-              "buttery-bounce inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-all",
+              "buttery-bounce inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl transition-all",
               value.trim() && !isSending
                 ? "bg-white text-black"
                 : "cursor-not-allowed bg-white/10 text-white/35"
@@ -1640,11 +2008,13 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   const isNewRoute = !chatIDHash;
   const containerRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLElement>(null);
+  const settingsViewportRef = useRef<HTMLElement>(null);
   const threadsRequestRef = useRef(0);
   const messagesRequestRef = useRef(0);
   const isStreamingRef = useRef(false);
 
-  const [isSidebarExpanded, setIsSidebarExpanded] = useState(false);
+  const [isSidebarExpanded, setIsSidebarExpanded] = useState(true);
+  const [activeView, setActiveView] = useState<WorkspaceView>("chat");
   const [threads, setThreads] = useState<ThreadRecord[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
@@ -1655,6 +2025,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [heroCopy, setHeroCopy] = useState<HeroCopy>(() => pickRandomHeroCopy());
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const isSettingsView = activeView === "settings";
   const hasResolvedThreadForRoute = isNewRoute || (!isLoadingThreads && Boolean(activeThreadId));
   const isFreshChat = hasResolvedThreadForRoute && messages.length === 0 && !isLoadingMessages && !isSending;
   const showConversationLoader =
@@ -2061,9 +2432,11 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         setIsExpanded={setIsSidebarExpanded}
         conversations={conversations}
         isLoading={isLoadingThreads}
+        isSettingsView={isSettingsView}
         onSelectConversation={(id) => {
           if (isSending) return;
           if (id === activeThreadId) return;
+          setActiveView("chat");
           setErrorMessage(null);
           setIsLoadingMessages(true);
           setMessages([]);
@@ -2072,6 +2445,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         }}
         onNewChat={() => {
           if (isSending) return;
+          setActiveView("chat");
           setErrorMessage(null);
           setActiveThreadId(null);
           setMessages([]);
@@ -2088,15 +2462,27 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         </div>
 
         <div className="flex h-full min-h-0 flex-col px-2 pb-0 pt-14 sm:px-4 sm:pt-16 lg:px-6">
-          <section
-            ref={viewportRef}
-            className="flex-1 min-h-0 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
-          >
+          {isSettingsView ? (
+            <section
+              ref={settingsViewportRef}
+              className="flex-1 min-h-0 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+            >
+              <SettingsWorkspacePanel
+                onBackToChat={() => setActiveView("chat")}
+                scrollViewportRef={settingsViewportRef}
+              />
+            </section>
+          ) : (
+            <>
+              <section
+                ref={viewportRef}
+                className="flex-1 min-h-0 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+              >
             <div
               className={cn(
                 "mx-auto w-full px-2 pt-8 sm:px-4",
                 chatWidthClass,
-                isFreshChat ? "pb-[24vh] sm:pb-[26vh]" : "pb-6"
+                isFreshChat ? "pb-[24vh] sm:pb-[26vh]" : "pb-10"
               )}
             >
               {isFreshChat ? (
@@ -2113,43 +2499,44 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
                   </div>
                 </div>
               ) : (
-                <div className="space-y-5">
-                  {messages.map((message) => {
+                <div>
+                  {messages.map((message, index) => {
                     const isStreamingMessage = isSending && message.id === activeStreamingAssistantId;
+                    const previousRole = messages[index - 1]?.role;
+                    const rowClassName =
+                      index === 0
+                        ? ""
+                        : previousRole === message.role
+                          ? "mt-2.5"
+                          : message.role === "assistant"
+                            ? "mt-7"
+                            : "mt-5";
                     return (
                       <ChatMessageItem
                         key={message.id}
                         message={message}
                         onRepeat={setDraft}
                         isGenerating={isStreamingMessage}
+                        rowClassName={rowClassName}
                       />
                     );
                   })}
 
                   {showThinkingLoader && (
-                    <div className="chat-row">
-                      <div className="inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/[0.04] px-3 py-1.5 text-[12px] font-medium text-white/70">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-white/80" />
-                        <AnimatedShinyText
-                          shimmerWidth={148}
-                          animationDuration={1.8}
-                          className="[background-image:linear-gradient(110deg,rgba(255,255,255,0.26),rgba(255,255,255,1),rgba(255,255,255,0.26))] mx-0 max-w-none text-[12px] font-medium tracking-[0.01em]"
-                        >
-                          Kora is thinking
-                        </AnimatedShinyText>
-                      </div>
-                    </div>
+                    <ChatLoadingIndicator label="Kora is thinking" variant="thinking" className="mt-6" />
                   )}
 
                   {showConversationLoader && (
-                    <div className="chat-row">
-                      <div className="inline-flex items-center gap-2 text-[12px] font-medium tracking-[0.01em] text-white/62">
-                        <span className="inline-flex items-center gap-1">
-                          <span className="h-1.5 w-1.5 rounded-full bg-white/45 animate-pulse [animation-delay:-0.24s]" />
-                          <span className="h-1.5 w-1.5 rounded-full bg-white/58 animate-pulse [animation-delay:-0.12s]" />
-                          <span className="h-1.5 w-1.5 rounded-full bg-white/72 animate-pulse" />
-                        </span>
-                        <span>Restoring conversation</span>
+                    <div className="chat-row mt-4 flex justify-center">
+                      <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#17181a]/88 px-3.5 py-1.5">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-white/72" />
+                        <AnimatedShinyText
+                          shimmerWidth={96}
+                          animationDuration={1.9}
+                          className="[background-image:linear-gradient(110deg,rgba(255,255,255,0.24),rgba(255,255,255,0.95),rgba(255,255,255,0.24))] mx-0 max-w-none text-[12px] font-medium tracking-[0.01em]"
+                        >
+                          Loading chat
+                        </AnimatedShinyText>
                       </div>
                     </div>
                   )}
@@ -2178,11 +2565,11 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
 
           <div
             className={cn(
-              "composer-shell mx-auto w-full shrink-0 px-0 pt-1 transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:px-0",
+              "composer-shell mx-auto w-full shrink-0 px-0 pt-1.5 transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:px-0",
               composerWidthClass,
               isFreshChat ? "-translate-y-[10vh] sm:-translate-y-[12vh]" : "translate-y-0"
             )}
-            style={{ paddingBottom: "max(env(safe-area-inset-bottom), 0.5rem)" }}
+            style={{ paddingBottom: "max(env(safe-area-inset-bottom), 0.8rem)" }}
           >
             {errorMessage && (
               <p className="mb-2 rounded-md border border-red-400/25 bg-red-500/12 px-3 py-2 text-[12.5px] text-red-100">
@@ -2196,9 +2583,11 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
               isSending={isSending}
               isHero={isFreshChat}
             />
-            <p className="mt-2 px-1 text-center text-[11.5px] text-white/45">
-              Kora is AI and can make mistakes. Please double-check cited sources.
-            </p>
+            {!isFreshChat && (
+              <p className="mt-2 px-1 text-center text-[11.5px] text-white/45">
+                Kora is AI and can make mistakes. Please double-check cited sources.
+              </p>
+            )}
             {isFreshChat && (
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2 transition-[opacity,transform] duration-[450ms] ease-out">
                 {[
@@ -2218,8 +2607,10 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
                   </button>
                 ))}
               </div>
-            )}
-          </div>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </main>
     </div>

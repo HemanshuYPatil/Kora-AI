@@ -1,0 +1,512 @@
+KORA PROJECT MASTER STATUS
+
+Generated on: 2026-02-09 22:52:40 +05:30
+Project path: C:\Business Projects\Kora\web
+Repository: https://github.com/HemanshuYPatil/Kora-AI.git
+Current branch: main
+Last pushed commit: 14cbda2 (feat: enhance chat workspace and streaming UI)
+
+====================================================================
+1) PURPOSE OF THIS FILE
+====================================================================
+This document is the single detailed snapshot of:
+- What Kora is.
+- What is already implemented.
+- What is currently in progress locally.
+- What should be implemented next (detailed roadmap).
+- How the system is structured technically.
+
+
+====================================================================
+2) CURRENT REPO SNAPSHOT (CODE + GIT STATE)
+====================================================================
+A) Current local git status (not yet committed/pushed)
+- Modified:
+  - components/chat/ChatWorkspace.tsx
+- Untracked:
+  - app/settings/layout.tsx
+  - app/settings/page.tsx
+  - components/settings/SettingsPage.tsx
+  - public/ui/123123123.png
+  - public/ui/setting.png
+
+B) Important interpretation
+- Code on origin/main already contains a full landing, auth, encrypted chat storage, and streaming chat UI.
+- Local workspace currently includes additional settings UI work and ChatWorkspace refinements that are not yet committed.
+
+
+====================================================================
+3) PRODUCT VISION AND STRATEGIC DIRECTION
+====================================================================
+Source baseline: md-files/app/app.md
+
+Kora vision:
+- "Wix of MCP" for no-code tool creation.
+- Users describe tool needs in natural language.
+- Kora generates MCP server code, hosts it, and syncs it to local AI agents.
+
+Primary product pillars:
+- Chat-to-Server generation.
+- One-click local sync via CLI.
+- Zero-cost architecture (free-tier-first).
+- Managed OAuth proxy for complex providers.
+- Community remix hub for MCP servers.
+
+Roadmap direction already documented:
+- Q1: Kora Web + CLI.
+- Q2: Managed OAuth for top SaaS.
+- Q3: Public Hub + remix.
+- Q4: Enterprise private deployments.
+
+
+====================================================================
+4) TECH STACK (IMPLEMENTED NOW)
+====================================================================
+Framework and runtime:
+- Next.js 16.1.6 (App Router)
+- React 19.2.3
+- TypeScript 5
+
+Authentication:
+- NextAuth v4 with JWT sessions
+- Credentials provider (email/password)
+- Optional GitHub OAuth provider
+
+Data and backend:
+- Convex (HTTP client calls from server code)
+- Convex schema tables for waitlist, users, sessions, chat threads, chat messages
+
+AI provider:
+- OpenRouter chat completions API
+- SSE token streaming to client
+- Model fallback strategy in server route
+
+Styling/UI:
+- Tailwind CSS v4
+- shadcn primitives (dropdown etc.)
+- Radix UI Dialog
+- Lucide icons
+- GSAP + ScrollTrigger animation system
+- highlight.js for assistant code block rendering
+
+Security primitives:
+- bcrypt password hashing
+- SHA-256 session token hashing
+- AES-256-GCM encrypted chat content at rest
+
+
+====================================================================
+5) ENVIRONMENT VARIABLES (CURRENT CONTRACT)
+====================================================================
+Defined in .env.example:
+- NEXTAUTH_URL
+- NEXTAUTH_SECRET
+- CONVEX_SERVER_MUTATION_SECRET
+- AUTH_GITHUB_ID (optional)
+- AUTH_GITHUB_SECRET (optional)
+- NEXT_PUBLIC_AUTH_GITHUB_ENABLED
+- CONVEX_DEPLOYMENT
+- NEXT_PUBLIC_CONVEX_URL
+- NEXT_PUBLIC_CONVEX_SITE_URL
+- OPENROUTER_FREE_API_KEY
+- OPENROUTER_MODEL
+- OPENROUTER_CHAT_NAME_API_KEY
+- OPENROUTER_CHAT_NAME_MODEL
+- NEXT_PUBLIC_CHAT_SHOW_EXECUTION_TRACE
+- CHAT_ENCRYPTION_KEY
+
+Meaningful notes:
+- CONVEX_SERVER_MUTATION_SECRET gates server-authorized Convex functions.
+- OPENROUTER_CHAT_NAME_API_KEY is used specifically for auto-generating thread titles.
+- CHAT_ENCRYPTION_KEY provides per-user derived AES keys for chat data.
+
+
+====================================================================
+6) HIGH-LEVEL CODEBASE STRUCTURE
+====================================================================
+app/
+- page.tsx -> landing page
+- layout.tsx -> global metadata/fonts/styles
+- globals.css -> app-wide styling + utility animations + code highlighting theme
+- components/landing/* -> landing UI and auth/how-it-works modals
+- api/auth/* -> NextAuth + custom register endpoint
+- api/chat/* -> threads/messages/stream server routes
+- dashboard/* -> authenticated route shell (currently redirects to /new)
+- chat/* -> authenticated chat routes
+- new/* -> new chat entry route
+- settings/* -> authenticated settings route (local in progress)
+
+components/
+- chat/ChatWorkspace.tsx -> core chat UI shell, sidebar, message renderer, composer
+- settings/SettingsPage.tsx -> standalone settings page UI (local in progress)
+- ui/* -> shared UI components (dropdown, animated shiny text)
+
+convex/
+- schema.ts -> DB schema
+- auth.ts -> auth-specific queries/mutations
+- waitlist.ts -> auth intent capture
+- chat.ts -> chat thread/message operations
+
+lib/
+- auth-options.ts -> NextAuth configuration/callbacks/events
+- convex-auth-store.ts -> server helpers for auth queries/mutations
+- convex-chat-store.ts -> server helpers for chat queries/mutations
+- chat-auth.ts -> authenticated user resolution for chat API
+- chat-crypto.ts -> encryption/decryption and AAD builders
+- gsap.ts -> GSAP plugin registration
+- utils.ts -> className merge helper
+
+md-files/
+- app/app.md -> long-term product memory and roadmap context
+- NEXT_TASK_ENGINE/* -> dynamic one-task suggestion engine spec
+- GitHub/GitHub.md -> manual git changelog notes
+
+
+====================================================================
+7) IMPLEMENTED FEATURES (ALREADY IN CODEBASE)
+====================================================================
+A) Landing and brand experience
+Files:
+- app/page.tsx
+- app/components/landing/LandingPage.tsx
+- app/components/landing/AuthModal.tsx
+- app/components/landing/HowItWorksModal.tsx
+
+Implemented behavior:
+- Full long-form marketing landing with hero, sections, feature rails, FAQ, CTA, and animated media.
+- Session-aware CTA behavior:
+  - If session exists, route to /new.
+  - If no session, open auth modal.
+- GSAP-based staged reveal animations and scroll-based section motion.
+- Dialog-based auth and how-it-works modals.
+
+B) Authentication system
+Files:
+- app/api/auth/[...nextauth]/route.ts
+- app/api/auth/register/route.ts
+- lib/auth-options.ts
+- lib/convex-auth-store.ts
+- convex/auth.ts
+
+Implemented behavior:
+- Email/password registration endpoint with validation and bcrypt hash.
+- Credentials login against Convex authUsers table.
+- Optional GitHub OAuth (enabled only with env flags).
+- JWT session strategy with explicit max age.
+- Session tracking in Convex authSessions table using SHA-256 token hash.
+- Sign-out event revokes session in Convex.
+
+C) Waitlist/auth intent capture
+Files:
+- app/components/landing/AuthModal.tsx
+- convex/waitlist.ts
+
+Implemented behavior:
+- Captures user auth intent from modal (login/signup) into waitlistEntries.
+- Upsert behavior by email with updated mode/time.
+
+D) Protected app routes
+Files:
+- app/new/layout.tsx
+- app/chat/layout.tsx
+- app/dashboard/layout.tsx
+- app/settings/layout.tsx (local)
+
+Implemented behavior:
+- Server-side session check via NextAuth.
+- Redirect to / when not authenticated.
+
+E) Chat domain (data + API)
+Files:
+- app/api/chat/threads/route.ts
+- app/api/chat/messages/route.ts
+- app/api/chat/stream/route.ts
+- lib/chat-auth.ts
+- lib/convex-chat-store.ts
+- convex/chat.ts
+- convex/schema.ts
+
+Implemented behavior:
+- Thread listing endpoint with decrypted titles.
+- Message listing endpoint with ownership validation and decryption.
+- Streaming chat endpoint with:
+  - thread create when needed
+  - user message persistence
+  - OpenRouter streaming token relay (SSE)
+  - optimistic assistant stream handling
+  - assistant final message persistence
+  - model fallback handling for upstream errors
+  - generated thread title from first user message with fallback heuristics
+
+F) Encryption and data isolation
+Files:
+- lib/chat-crypto.ts
+
+Implemented behavior:
+- AES-256-GCM encryption for thread titles and messages.
+- Per-user derived encryption keys from master secret.
+- Additional Authenticated Data (AAD) ties ciphertext to thread/role context.
+
+G) Chat UI and workspace shell
+Files:
+- components/chat/ChatWorkspace.tsx
+- app/new/page.tsx
+- app/chat/[chatIDHash]/page.tsx
+
+Implemented behavior:
+- New chat route (/new) and specific thread route (/chat/[chatIDHash]).
+- Sidebar recents list loaded from API and refreshed periodically.
+- Thread hash encoding for URL-safe thread identifiers.
+- Optimistic message rendering during send.
+- Streaming token updates in assistant bubble.
+- Message parsing for assistant output:
+  - paragraphs
+  - ordered/unordered lists
+  - markdown tables
+  - fenced code blocks
+- highlight.js syntax highlighting in assistant code blocks.
+- Copy buttons for code blocks.
+- Scroll-to-bottom helper and loading indicators.
+- Optional execution trace panel (controlled by NEXT_PUBLIC_CHAT_SHOW_EXECUTION_TRACE).
+
+H) Settings experience (new route)
+Files:
+- app/settings/page.tsx
+- components/settings/SettingsPage.tsx
+
+Implemented behavior:
+- Standalone settings screen with section navigation.
+- General section supports local UI state for profile/preferences/notifications.
+- Other sections are placeholders (Account, Privacy, Billing, Capabilities, Connectors, Claude Code).
+- This is currently local, not yet committed in main history.
+
+
+====================================================================
+8) DATABASE MODEL (CURRENT CONVEX SCHEMA)
+====================================================================
+A) waitlistEntries
+- email
+- mode: login | signup
+- source: auth_modal
+- createdAt
+- updatedAt
+- index: by_email
+
+B) authUsers
+- email
+- passwordHash (optional for oauth users)
+- name
+- image
+- provider: credentials | github
+- providerAccountId
+- createdAt
+- updatedAt
+- lastLoginAt
+- emailVerified
+- indexes: by_email, by_provider_account
+
+C) authSessions
+- userId
+- sessionTokenHash
+- provider
+- createdAt
+- updatedAt
+- expiresAt
+- revokedAt
+- indexes: by_session_token_hash, by_user_id
+
+D) chatThreads
+- userId
+- titleCiphertext
+- createdAt
+- updatedAt
+- lastMessageAt
+- index: by_user_updated
+
+E) chatMessages
+- threadId
+- userId
+- role: user | assistant | system
+- ciphertext
+- createdAt
+- indexes: by_thread_created, by_user_created
+
+
+====================================================================
+9) WHAT IS IN PROGRESS (LOCAL, NOT YET COMMITTED)
+====================================================================
+1. ChatWorkspace redesign/refinement
+- Sidebar spacing and interactions improved.
+- Recents row actions expanded visually (pin/rename/share/delete UI).
+- Message layout spacing and loading affordances refined.
+- Additional settings panel logic exists inside ChatWorkspace.
+
+2. Standalone settings route and component
+- New files under app/settings and components/settings added.
+- General section has interactive local controls.
+- Non-general sections are placeholders (not connected to persistence/API).
+
+3. New image assets
+- setting.png and 123123123.png added in public/ui
+- currently not referenced by code paths
+
+
+====================================================================
+10) WHAT IS NOT IMPLEMENTED YET (DETAILED)
+====================================================================
+A) Core product promise gaps vs app.md vision
+- Natural-language MCP server code generation flow is not implemented end-to-end.
+- MCP deployment pipeline (host generated server endpoint) not implemented.
+- Kora CLI commands (login/connect/list/sync) are not in this web repo.
+- Automated local AI agent config sync is not implemented here.
+- Managed OAuth proxy for provider APIs (Gmail, Slack, etc.) is not implemented.
+- Community hub/remix workflow is not implemented.
+
+B) Chat and workspace functional gaps
+- Sidebar actions (rename/share/delete/pin) are mostly UI-only; no backend action wiring.
+- Settings values are UI-local and not persisted to Convex.
+- "OpenRouter" button in composer has no model picker behavior yet.
+- No per-thread archival/deletion endpoints yet.
+- No robust retry UX for partial stream failures in client state.
+
+C) Product/ops quality gaps
+- No test suite coverage for auth/chat route logic.
+- No E2E tests for streaming chat flow.
+- No telemetry/analytics/error dashboard integration.
+- No rate limiting or abuse guard on chat stream endpoint.
+- No billing/subscription implementation.
+
+
+====================================================================
+11) IMPLEMENTATION ROADMAP (PRACTICAL ORDER)
+====================================================================
+P0 (highest priority, unblock core reliability)
+1) Persisted settings profile
+- Add Convex table for user preferences.
+- Add settings read/write API routes.
+- Wire app/settings UI to save/load data.
+
+2) Chat thread management actions
+- Add endpoints/mutations for rename/delete/pin.
+- Wire sidebar dropdown actions to backend.
+- Ensure ownership checks and optimistic UI updates.
+
+3) Stream hardening
+- Add timeout + retry strategy at API boundary.
+- Add structured error codes and client fallback states.
+- Improve interrupted-stream reconciliation.
+
+4) Security/abuse protections
+- Add simple per-user rate limiting for /api/chat/stream.
+- Add input-length and usage constraints per session.
+
+P1 (product depth)
+5) Model selection UX
+- Expose model picker in composer.
+- Persist preferred model per user.
+
+6) Search and organization
+- Add chat search endpoint and UI.
+- Add thread grouping/filtering in sidebar.
+
+7) Settings expansion
+- Implement Account, Privacy, Connectors with real data.
+- Add token management UI for external connectors.
+
+P2 (vision-critical but larger scope)
+8) Chat-to-MCP generator MVP
+- Define server template generation output format.
+- Add generation route + code preview.
+- Add save/deploy pipeline (first provider use case).
+
+9) Kora hub foundations
+- Public/private server metadata model.
+- Publish and list workflows.
+
+10) CLI integration contract
+- Define auth/session bridge for CLI login.
+- Define connect/sync API contract between web and CLI.
+
+
+====================================================================
+12) RECOMMENDED NEXT ENGINEERING SPRINT (7 DAYS)
+====================================================================
+Day 1-2:
+- Ship persistent settings backend + API.
+- Connect app/settings UI to real data.
+
+Day 3-4:
+- Implement chat rename/delete/pin backend and client wiring.
+- Remove dead/duplicate settings logic from ChatWorkspace if standalone route is final.
+
+Day 5:
+- Add stream error normalization + client retry UX.
+
+Day 6:
+- Add route-level tests for auth and chat API.
+
+Day 7:
+- Add basic analytics + error monitoring hooks.
+
+
+====================================================================
+13) KNOWN ARCHITECTURAL NOTES AND RISKS
+====================================================================
+1. Duplicate settings implementations exist
+- Settings UI exists both as standalone page and as internal ChatWorkspace panel code.
+- Recommendation: keep standalone /settings as source-of-truth and remove dead in-chat duplicate code.
+
+2. UI actions without backend persistence
+- Several sidebar/menu actions are present visually but not fully wired.
+
+3. OpenRouter dependency risk
+- Upstream model availability/rate limits can break first-model success.
+- Current fallback logic helps, but no user-facing automatic retry action yet.
+
+4. Local asset hygiene
+- Some image assets are currently unreferenced and should be either integrated or removed.
+
+
+====================================================================
+14) RUNBOOK (LOCAL DEVELOPMENT)
+====================================================================
+Install:
+- pnpm install
+
+Run Convex dev:
+- pnpm convex:dev
+
+Run web app:
+- pnpm dev
+
+Build:
+- pnpm build
+
+Start production server locally:
+- pnpm start
+
+
+====================================================================
+15) DEFINITIVE IMPLEMENTED VS PLANNED SUMMARY
+====================================================================
+Implemented now:
+- Marketing landing with animation and auth modal.
+- NextAuth + credentials + optional GitHub OAuth.
+- Convex-backed users/sessions/waitlist/chat tables.
+- Encrypted-at-rest chat threads and messages.
+- Streaming chat responses from OpenRouter with SSE.
+- Thread title generation and storage.
+- Chat workspace with recents, message rendering, and composer.
+- Auth-protected app routes.
+
+Planned / still to build:
+- Persistent settings backend.
+- Fully wired thread actions (rename/delete/pin/share behavior).
+- Robust test coverage and monitoring.
+- Chat-to-MCP generation engine.
+- Deploy/sync pipeline and CLI contract integration.
+- Managed OAuth proxy and connector ecosystem.
+- Public/private server hub and remix workflows.
+
+
+END OF FILE
