@@ -80,6 +80,15 @@
   --radius-2xl: calc(var(--radius) + 8px);
   --radius-3xl: calc(var(--radius) + 12px);
   --radius-4xl: calc(var(--radius) + 16px);
+  --animate-shiny-text: shiny-text 8s infinite;
+  @keyframes shiny-text {
+  0%, 90%, 100% {
+    background-position: calc(-100% - var(--shiny-width)) 0;
+    }
+  30%, 60% {
+    background-position: calc(100% + var(--shiny-width)) 0;
+    }
+  }
 }
 
 * {
@@ -201,6 +210,86 @@ body {
 .buttery-bounce:active {
   transform: translate3d(0, 1px, 0) scale(0.985);
   transition-duration: 100ms;
+}
+
+.kora-code-block .hljs {
+  background: transparent;
+  color: #d4d4d4;
+  display: block;
+}
+
+.kora-code-block .hljs-subst {
+  color: #d4d4d4 !important;
+}
+
+.kora-code-block .hljs-comment,
+.kora-code-block .hljs-quote {
+  color: #6a9955 !important;
+}
+
+.kora-code-block .hljs-keyword,
+.kora-code-block .hljs-meta .hljs-keyword,
+.kora-code-block .hljs-doctag,
+.kora-code-block .hljs-selector-tag,
+.kora-code-block .hljs-section,
+.kora-code-block .hljs-name {
+  color: #569cd6 !important;
+}
+
+.kora-code-block .hljs-string,
+.kora-code-block .hljs-attr,
+.kora-code-block .hljs-regexp,
+.kora-code-block .hljs-symbol,
+.kora-code-block .hljs-bullet,
+.kora-code-block .hljs-addition {
+  color: #ce9178 !important;
+}
+
+.kora-code-block .hljs-number,
+.kora-code-block .hljs-literal {
+  color: #b5cea8 !important;
+}
+
+.kora-code-block .hljs-title,
+.kora-code-block .hljs-title.function_,
+.kora-code-block .hljs-function .hljs-title {
+  color: #dcdcaa !important;
+}
+
+.kora-code-block .hljs-built_in,
+.kora-code-block .hljs-variable,
+.kora-code-block .hljs-template-variable,
+.kora-code-block .hljs-params,
+.kora-code-block .hljs-property {
+  color: #9cdcfe !important;
+}
+
+.kora-code-block .hljs-type,
+.kora-code-block .hljs-class .hljs-title,
+.kora-code-block .hljs-title.class_ {
+  color: #4ec9b0 !important;
+}
+
+.kora-code-block .hljs-meta,
+.kora-code-block .hljs-operator,
+.kora-code-block .hljs-punctuation {
+  color: #d4d4d4 !important;
+}
+
+.kora-code-block .hljs-link {
+  color: #4fc1ff !important;
+}
+
+.kora-code-block .hljs-deletion {
+  color: #f48771 !important;
+}
+
+.kora-code-block .hljs-emphasis {
+  font-style: italic;
+}
+
+.kora-code-block .hljs-strong {
+  font-weight: 700;
 }
 
 .core-features {

@@ -28,6 +28,7 @@ const listThreadsForUserRef = makeFunctionReference<"query">("chat:listThreadsFo
 const getThreadForUserRef = makeFunctionReference<"query">("chat:getThreadForUser");
 const listMessagesForThreadRef = makeFunctionReference<"query">("chat:listMessagesForThread");
 const appendMessageRef = makeFunctionReference<"mutation">("chat:appendMessage");
+const updateThreadTitleRef = makeFunctionReference<"mutation">("chat:updateThreadTitle");
 
 function requireEnv(name: string) {
   const value = process.env[name];
@@ -173,4 +174,20 @@ export async function appendChatMessage(params: {
     ciphertext: params.ciphertext,
     createdAt: params.createdAt,
   })) as { messageId: string; createdAt: number };
+}
+
+export async function updateChatThreadTitle(params: {
+  userId: string;
+  threadId: string;
+  titleCiphertext: string;
+  updatedAt?: number;
+}) {
+  const client = getConvexClient();
+  return (await client.mutation(updateThreadTitleRef, {
+    serverSecret: getServerSecret(),
+    userId: params.userId,
+    threadId: params.threadId,
+    titleCiphertext: params.titleCiphertext,
+    updatedAt: params.updatedAt,
+  })) as { updatedAt: number };
 }

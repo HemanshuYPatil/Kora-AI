@@ -6,6 +6,8 @@ import { gsap, useGSAP } from "@/lib/gsap";
 import {
   Plus,
   ArrowUp,
+  ArrowDown,
+  Check,
   ChevronDown,
   Menu,
   SquarePen,
@@ -13,6 +15,9 @@ import {
   Server,
   Pin,
   Settings,
+  CircleUserRound,
+  MessageSquareText,
+  LifeBuoy,
   MoreHorizontal,
   Pencil,
   Share2,
@@ -28,6 +33,21 @@ import {
   Loader2,
   type LucideIcon,
 } from "lucide-react";
+import hljs from "highlight.js/lib/core";
+import bashLanguage from "highlight.js/lib/languages/bash";
+import cssLanguage from "highlight.js/lib/languages/css";
+import goLanguage from "highlight.js/lib/languages/go";
+import javaLanguage from "highlight.js/lib/languages/java";
+import javascriptLanguage from "highlight.js/lib/languages/javascript";
+import jsonLanguage from "highlight.js/lib/languages/json";
+import markdownLanguage from "highlight.js/lib/languages/markdown";
+import plaintextLanguage from "highlight.js/lib/languages/plaintext";
+import pythonLanguage from "highlight.js/lib/languages/python";
+import rustLanguage from "highlight.js/lib/languages/rust";
+import sqlLanguage from "highlight.js/lib/languages/sql";
+import typescriptLanguage from "highlight.js/lib/languages/typescript";
+import xmlLanguage from "highlight.js/lib/languages/xml";
+import yamlLanguage from "highlight.js/lib/languages/yaml";
 import { cn } from "@/lib/utils";
 import {
   DropdownMenu,
@@ -36,6 +56,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { AnimatedShinyText } from "@/components/ui/animated-shiny-text";
 
 type ThreadRecord = {
   id: string;
@@ -88,10 +109,6 @@ function formatRelativeTime(timestamp: number) {
   if (days < 7) return `${days}d`;
 
   return new Date(timestamp).toLocaleDateString();
-}
-
-function formatChatTime(timestamp: number) {
-  return new Date(timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 function encodeChatIdHash(threadId: string) {
@@ -205,6 +222,443 @@ async function readJsonResponse<T>(response: Response): Promise<T | null> {
   }
 }
 
+type AssistantContentBlock =
+  | { id: string; kind: "paragraph"; text: string }
+  | { id: string; kind: "unordered-list"; items: string[] }
+  | { id: string; kind: "ordered-list"; items: string[]; start: number }
+  | { id: string; kind: "table"; headers: string[]; rows: string[][] }
+  | { id: string; kind: "code"; text: string; language?: string };
+
+type WorkingListBlock =
+  | { kind: "unordered-list"; items: string[] }
+  | { kind: "ordered-list"; items: string[]; start: number };
+
+const orderedListLinePattern = /^\s*(\d+)[.)]\s+(.+)$/;
+const unorderedListLinePattern = /^\s*(?:[-*•])\s+(.+)$/;
+const listContinuationLinePattern = /^\s{2,}(.+)$/;
+const markdownTableSeparatorCellPattern = /^:?-{3,}:?$/;
+const fencedCodeLinePattern = /^```([\w+-]+)?\s*$/;
+const codeLanguageAliases: Record<string, string> = {
+  js: "javascript",
+  jsx: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  ts: "typescript",
+  tsx: "typescript",
+  py: "python",
+  sh: "bash",
+  shell: "bash",
+  zsh: "bash",
+  yml: "yaml",
+  html: "xml",
+  svg: "xml",
+  md: "markdown",
+  txt: "plaintext",
+  text: "plaintext",
+};
+
+let hasRegisteredHighlightLanguages = false;
+
+function registerHighlightLanguages() {
+  if (hasRegisteredHighlightLanguages) {
+    return;
+  }
+
+  hljs.registerLanguage("plaintext", plaintextLanguage);
+  hljs.registerLanguage("bash", bashLanguage);
+  hljs.registerLanguage("css", cssLanguage);
+  hljs.registerLanguage("go", goLanguage);
+  hljs.registerLanguage("java", javaLanguage);
+  hljs.registerLanguage("javascript", javascriptLanguage);
+  hljs.registerLanguage("json", jsonLanguage);
+  hljs.registerLanguage("markdown", markdownLanguage);
+  hljs.registerLanguage("python", pythonLanguage);
+  hljs.registerLanguage("rust", rustLanguage);
+  hljs.registerLanguage("sql", sqlLanguage);
+  hljs.registerLanguage("typescript", typescriptLanguage);
+  hljs.registerLanguage("xml", xmlLanguage);
+  hljs.registerLanguage("yaml", yamlLanguage);
+
+  hasRegisteredHighlightLanguages = true;
+}
+
+function normalizeCodeLanguage(language?: string) {
+  if (!language) {
+    return undefined;
+  }
+
+  const compact = language.trim().toLowerCase();
+  if (!compact) {
+    return undefined;
+  }
+
+  return codeLanguageAliases[compact] ?? compact;
+}
+
+function formatCodeLanguageLabel(language?: string) {
+  const normalized = normalizeCodeLanguage(language);
+  if (!normalized) {
+    return "Code";
+  }
+
+  const labels: Record<string, string> = {
+    javascript: "JavaScript",
+    typescript: "TypeScript",
+    plaintext: "Plain text",
+  };
+
+  return labels[normalized] ?? normalized[0]!.toUpperCase() + normalized.slice(1);
+}
+
+function escapeHtml(raw: string) {
+  return raw
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function highlightCode(text: string, language?: string) {
+  registerHighlightLanguages();
+
+  try {
+    const normalizedLanguage = normalizeCodeLanguage(language);
+    if (normalizedLanguage && hljs.getLanguage(normalizedLanguage)) {
+      return hljs.highlight(text, { language: normalizedLanguage, ignoreIllegals: true }).value;
+    }
+
+    const auto = hljs.highlightAuto(text, [
+      "typescript",
+      "javascript",
+      "python",
+      "bash",
+      "json",
+      "sql",
+      "xml",
+      "css",
+      "yaml",
+      "markdown",
+      "go",
+      "rust",
+      "java",
+    ]);
+    return auto.value;
+  } catch {
+    return escapeHtml(text);
+  }
+}
+
+function splitMarkdownTableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((cell) => cell.trim());
+}
+
+function isMarkdownTableSeparatorLine(line: string, expectedColumns: number): boolean {
+  const cells = splitMarkdownTableCells(line);
+  if (cells.length !== expectedColumns || cells.length < 2) {
+    return false;
+  }
+  return cells.every((cell) => markdownTableSeparatorCellPattern.test(cell));
+}
+
+function parseMarkdownTableFromLines(lines: string[]): { headers: string[]; rows: string[][] } | null {
+  const normalized = lines.map((line) => line.replace(/\t/g, "    "));
+  let start = 0;
+  while (start < normalized.length && normalized[start]?.trim().length === 0) {
+    start += 1;
+  }
+
+  let end = normalized.length - 1;
+  while (end >= start && normalized[end]?.trim().length === 0) {
+    end -= 1;
+  }
+
+  if (end - start < 1) {
+    return null;
+  }
+
+  const headerLine = normalized[start] ?? "";
+  const separatorLine = normalized[start + 1] ?? "";
+  const headers = headerLine.includes("|") ? splitMarkdownTableCells(headerLine) : [];
+  if (headers.length < 2 || !isMarkdownTableSeparatorLine(separatorLine, headers.length)) {
+    return null;
+  }
+
+  const rows: string[][] = [];
+  for (let i = start + 2; i <= end; i += 1) {
+    const rowLine = normalized[i] ?? "";
+    if (!rowLine.trim() || !rowLine.includes("|")) {
+      break;
+    }
+
+    const rowCells = splitMarkdownTableCells(rowLine);
+    if (rowCells.length < 2) {
+      break;
+    }
+    rows.push(headers.map((_, columnIndex) => rowCells[columnIndex] ?? ""));
+  }
+
+  return { headers, rows };
+}
+
+function parseAssistantContent(text: string): AssistantContentBlock[] {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const blocks: AssistantContentBlock[] = [];
+  let paragraphLines: string[] = [];
+  let activeList: WorkingListBlock | null = null;
+
+  const flushParagraph = () => {
+    if (paragraphLines.length === 0) {
+      return;
+    }
+    blocks.push({
+      id: `block-${blocks.length}`,
+      kind: "paragraph",
+      text: paragraphLines.join("\n"),
+    });
+    paragraphLines = [];
+  };
+
+  const flushList = () => {
+    if (!activeList || activeList.items.length === 0) {
+      activeList = null;
+      return;
+    }
+
+    if (activeList.kind === "ordered-list") {
+      blocks.push({
+        id: `block-${blocks.length}`,
+        kind: "ordered-list",
+        items: activeList.items,
+        start: activeList.start,
+      });
+    } else {
+      blocks.push({
+        id: `block-${blocks.length}`,
+        kind: "unordered-list",
+        items: activeList.items,
+      });
+    }
+
+    activeList = null;
+  };
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const rawLine = lines[lineIndex] ?? "";
+    const line = rawLine.replace(/\t/g, "    ");
+    const trimmed = line.trim();
+
+    if (trimmed.length === 0) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+
+    const codeFenceMatch = trimmed.match(fencedCodeLinePattern);
+    if (codeFenceMatch) {
+      flushParagraph();
+      flushList();
+
+      const language = codeFenceMatch[1]?.trim() || undefined;
+      const codeLines: string[] = [];
+      lineIndex += 1;
+
+      while (lineIndex < lines.length) {
+        const currentCodeLine = lines[lineIndex] ?? "";
+        if (currentCodeLine.trim().startsWith("```")) {
+          break;
+        }
+
+        codeLines.push(currentCodeLine.replace(/\t/g, "    "));
+        lineIndex += 1;
+      }
+
+      const normalizedLanguage = language?.toLowerCase();
+      const tableFromCodeFence = parseMarkdownTableFromLines(codeLines);
+      if (
+        tableFromCodeFence &&
+        (!normalizedLanguage || normalizedLanguage === "md" || normalizedLanguage === "markdown")
+      ) {
+        blocks.push({
+          id: `block-${blocks.length}`,
+          kind: "table",
+          headers: tableFromCodeFence.headers,
+          rows: tableFromCodeFence.rows,
+        });
+        continue;
+      }
+
+      blocks.push({
+        id: `block-${blocks.length}`,
+        kind: "code",
+        text: codeLines.join("\n"),
+        language,
+      });
+      continue;
+    }
+
+    const nextRawLine = lineIndex + 1 < lines.length ? lines[lineIndex + 1] : null;
+    const nextLine = nextRawLine ? nextRawLine.replace(/\t/g, "    ") : null;
+    const headerCells = line.includes("|") ? splitMarkdownTableCells(line) : [];
+    if (
+      nextLine &&
+      headerCells.length >= 2 &&
+      headerCells.some((cell) => cell.length > 0) &&
+      isMarkdownTableSeparatorLine(nextLine, headerCells.length)
+    ) {
+      flushParagraph();
+      flushList();
+
+      const rows: string[][] = [];
+      lineIndex += 1;
+
+      while (lineIndex + 1 < lines.length) {
+        const bodyRawLine = lines[lineIndex + 1] ?? "";
+        const bodyLine = bodyRawLine.replace(/\t/g, "    ");
+        if (!bodyLine.trim() || !bodyLine.includes("|")) {
+          break;
+        }
+
+        const rowCells = splitMarkdownTableCells(bodyLine);
+        if (rowCells.length < 2) {
+          break;
+        }
+
+        rows.push(headerCells.map((_, columnIndex) => rowCells[columnIndex] ?? ""));
+        lineIndex += 1;
+      }
+
+      blocks.push({
+        id: `block-${blocks.length}`,
+        kind: "table",
+        headers: headerCells,
+        rows,
+      });
+      continue;
+    }
+
+    const orderedMatch = line.match(orderedListLinePattern);
+    if (orderedMatch) {
+      const startToken = orderedMatch[1];
+      const listText = orderedMatch[2];
+      if (!startToken || !listText) {
+        continue;
+      }
+
+      flushParagraph();
+      if (!activeList || activeList.kind !== "ordered-list") {
+        flushList();
+        activeList = {
+          kind: "ordered-list",
+          items: [],
+          start: Number.parseInt(startToken, 10),
+        };
+      }
+      activeList.items.push(listText.trim());
+      continue;
+    }
+
+    const unorderedMatch = line.match(unorderedListLinePattern);
+    if (unorderedMatch) {
+      const listText = unorderedMatch[1];
+      if (!listText) {
+        continue;
+      }
+
+      flushParagraph();
+      if (!activeList || activeList.kind !== "unordered-list") {
+        flushList();
+        activeList = {
+          kind: "unordered-list",
+          items: [],
+        };
+      }
+      activeList.items.push(listText.trim());
+      continue;
+    }
+
+    const continuationMatch = line.match(listContinuationLinePattern);
+    if (continuationMatch && activeList && activeList.items.length > 0) {
+      const continuation = continuationMatch[1]?.trim();
+      if (continuation) {
+        const lastItemIndex = activeList.items.length - 1;
+        activeList.items[lastItemIndex] = `${activeList.items[lastItemIndex]} ${continuation}`;
+      }
+      continue;
+    }
+
+    flushList();
+    paragraphLines.push(line);
+  }
+
+  flushParagraph();
+  flushList();
+
+  return blocks;
+}
+
+function AssistantCodeBlock({
+  text,
+  language,
+}: {
+  text: string;
+  language?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const codeHtml = useMemo(() => highlightCode(text, language), [language, text]);
+  const languageLabel = useMemo(() => formatCodeLanguageLabel(language), [language]);
+
+  const handleCopy = useCallback(() => {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      return;
+    }
+
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => setCopied(true))
+      .catch(() => {});
+  }, [text]);
+
+  useEffect(() => {
+    if (!copied) {
+      return;
+    }
+
+    const timerId = window.setTimeout(() => setCopied(false), 1600);
+    return () => window.clearTimeout(timerId);
+  }, [copied]);
+
+  return (
+    <div className="kora-code-block overflow-hidden rounded-xl border border-white/10 bg-[#111214]">
+      <div className="flex items-center justify-between border-b border-white/10 bg-[#0d0f12] px-3 py-2">
+        <span className="text-[11px] font-medium uppercase tracking-[0.08em] text-white/58">{languageLabel}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="buttery-bounce inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.03] px-2 py-1 text-[11px] font-medium text-white/72 transition-colors hover:bg-white/[0.08] hover:text-white"
+          aria-label={copied ? "Code copied" : "Copy code"}
+        >
+          {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <pre className="no-scrollbar max-h-[24rem] overflow-auto px-3 py-3 text-[13px] leading-[1.6]">
+        <code
+          className="hljs block w-max min-w-full whitespace-pre font-[ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,Liberation_Mono,Courier_New,monospace]"
+          dangerouslySetInnerHTML={{
+            __html: codeHtml,
+          }}
+        />
+      </pre>
+    </div>
+  );
+}
+
 const toolPlanItems = [
   { id: "p1", label: "Resolve requested city", state: "done" },
   { id: "p2", label: "Call weather MCP tool", state: "done" },
@@ -263,8 +717,14 @@ const webSearchExecution = {
   ],
 } as const;
 
-const chatWidthClass = "max-w-[860px]";
-const composerWidthClass = "max-w-[780px]";
+const chatWidthClass = "max-w-[820px]";
+const composerWidthClass = chatWidthClass;
+const SIDEBAR_REFRESH_INTERVAL_MS = 5_000;
+
+type LoadThreadsOptions = {
+  preferredThreadId?: string | null;
+  silent?: boolean;
+};
 
 type TraceRow = {
   id: string;
@@ -391,7 +851,9 @@ function TraceSection({
                         {row.detail && <p className="mt-0.5 text-[11px] text-white/48">{row.detail}</p>}
                       </div>
                       <div className="mt-0.5 flex shrink-0 items-center gap-1.5">
-                        {row.state === "running" && <Loader2 className="h-3 w-3 animate-spin text-[#f1b08a]" />}
+                        {row.state === "running" && (
+                          <span className="inline-flex h-2 w-2 rounded-full bg-[#f1b08a] animate-pulse" />
+                        )}
                         <span
                           className={cn(
                             "text-[11px]",
@@ -428,7 +890,11 @@ function TraceSection({
                 )}
               >
                 {sectionStatus === "running" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#f1b08a] animate-bounce [animation-delay:-0.24s]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#f1b08a]/85 animate-bounce [animation-delay:-0.12s]" />
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#f1b08a]/70 animate-bounce" />
+                  </span>
                 ) : (
                   <CircleCheckBig className="h-3.5 w-3.5" />
                 )}
@@ -486,7 +952,7 @@ function DashboardSidebar({
     <aside
       ref={sidebarRef}
       className={cn(
-        "z-40 flex h-full shrink-0 flex-col overflow-hidden border-r border-white/[0.03] bg-[#0d0d0d] will-change-[flex-basis] transition-[flex-basis] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
+        "z-40 flex h-full min-h-0 shrink-0 flex-col overflow-hidden border-r border-white/[0.03] bg-[#0d0d0d] will-change-[flex-basis] transition-[flex-basis] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)]"
       )}
       style={{ flexBasis: isExpanded ? 300 : 60 }}
     >
@@ -513,7 +979,7 @@ function DashboardSidebar({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto overscroll-contain px-2.5 py-2 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2.5 py-2 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
         <div className="mb-2">
           <button
             type="button"
@@ -641,47 +1107,274 @@ function DashboardSidebar({
       </div>
 
       <div className="mt-auto flex w-full shrink-0 justify-center border-t border-white/[0.03] p-2.5">
-        <button
-          type="button"
-          className="sidebar-anim buttery-bounce group relative flex h-11 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-colors hover:bg-white/5 hover:text-white"
-        >
-          <span className="pointer-events-none absolute left-0 top-0 flex h-11 w-10 items-center justify-center">
-            <Settings size={20} className="sidebar-icon buttery-bounce shrink-0" />
-          </span>
-          <span
-            className={cn(
-              "ml-10 truncate whitespace-nowrap pr-3 text-[14px] font-medium",
-              sidebarTransitionClass,
-              isExpanded ? "max-w-[220px] translate-x-0 pl-3 opacity-100" : "max-w-0 -translate-x-1 pl-0 opacity-0"
-            )}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="Open settings and help menu"
+              className="sidebar-anim buttery-bounce group relative flex h-10 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-all hover:bg-white/5 hover:text-white data-[state=open]:bg-white/[0.08] data-[state=open]:text-white"
+            >
+              <span className="pointer-events-none absolute left-0 top-0 flex h-10 w-10 items-center justify-center">
+                <Settings size={20} className="sidebar-icon buttery-bounce shrink-0" />
+              </span>
+              <span
+                className={cn(
+                  "ml-10 truncate whitespace-nowrap pr-3 text-[14px] font-medium",
+                  sidebarTransitionClass,
+                  isExpanded ? "max-w-[220px] translate-x-0 pl-3 opacity-100" : "max-w-0 -translate-x-1 pl-0 opacity-0"
+                )}
+              >
+                Settings & help
+              </span>
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            side="top"
+            align={isExpanded ? "start" : "center"}
+            sideOffset={8}
+            collisionPadding={10}
+            className="w-44 border-white/10 bg-[#111111] p-1 text-white shadow-[0_14px_34px_rgba(0,0,0,0.45)]"
           >
-            Settings & help
-          </span>
-        </button>
+            <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-white/85 focus:bg-white/[0.08] focus:text-white">
+              <Settings className="mr-2 h-4 w-4 text-white/70" />
+              <span>Settings</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-white/85 focus:bg-white/[0.08] focus:text-white">
+              <CircleUserRound className="mr-2 h-4 w-4 text-white/70" />
+              <span>Account</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-white/85 focus:bg-white/[0.08] focus:text-white">
+              <MessageSquareText className="mr-2 h-4 w-4 text-white/70" />
+              <span>Feedback</span>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator className="bg-white/10" />
+            <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-white/85 focus:bg-white/[0.08] focus:text-white">
+              <LifeBuoy className="mr-2 h-4 w-4 text-white/70" />
+              <span>Help center</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </aside>
   );
 }
 
-function ChatMessageItem({ message }: { message: MessageRecord }) {
+function ChatMessageItem({
+  message,
+  onRepeat,
+  isGenerating = false,
+}: {
+  message: MessageRecord;
+  onRepeat: (text: string) => void;
+  isGenerating?: boolean;
+}) {
   const isUser = message.role === "user";
+  const [animatedText, setAnimatedText] = useState(message.text);
+  const assistantText = isUser || !isGenerating ? message.text : animatedText;
+  const showStreamingCursor = !isUser && isGenerating && (animatedText.length > 0 || message.text.length > 0);
+  const hideUntilFirstToken = !isUser && isGenerating && message.text.length === 0 && animatedText.length === 0;
+  const assistantBlocks = useMemo(
+    () => (isUser ? [] : parseAssistantContent(assistantText)),
+    [assistantText, isUser]
+  );
+  const assistantActions: Array<{ id: string; icon: LucideIcon; label: string }> = [
+    { id: "copy", icon: Copy, label: "Copy" },
+    { id: "repeat", icon: RotateCcw, label: "Repeat" },
+    { id: "like", icon: ThumbsUp, label: "Like" },
+    { id: "dislike", icon: ThumbsDown, label: "Dislike" },
+  ];
+  const userActions: Array<{ id: string; icon: LucideIcon; label: string }> = [
+    { id: "copy", icon: Copy, label: "Copy" },
+    { id: "repeat", icon: RotateCcw, label: "Repeat" },
+  ];
+
+  useEffect(() => {
+    if (isUser || !isGenerating) {
+      return;
+    }
+
+    const intervalId = window.setInterval(() => {
+      setAnimatedText((current) => {
+        if (current.length >= message.text.length) {
+          window.clearInterval(intervalId);
+          return current;
+        }
+
+        const remaining = message.text.length - current.length;
+        const step = remaining > 30 ? 4 : remaining > 14 ? 3 : 2;
+        return message.text.slice(0, current.length + step);
+      });
+    }, 16);
+
+    return () => window.clearInterval(intervalId);
+  }, [isGenerating, isUser, message.text]);
+
+  const handleCopy = () => {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      return;
+    }
+    void navigator.clipboard.writeText(message.text).catch(() => {});
+  };
 
   return (
     <div className={cn("chat-row flex", isUser ? "justify-end" : "justify-start")}>
-      {isUser ? (
-        <div className="max-w-[430px] rounded-2xl border border-white/10 bg-[#282A2C] px-4 py-2.5 text-[14px] font-medium leading-[1.4] text-white">
-          {message.text}
-        </div>
-      ) : (
-        <div className="max-w-[760px]">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-white/45">
-            Kora Agent | {formatChatTime(message.createdAt)}
-          </p>
-          <p className="mt-1.5 whitespace-pre-wrap text-[15px] leading-[1.6] text-white/90">
+      <div className={cn("group flex max-w-[760px] flex-col", isUser ? "items-end" : "items-start")}>
+        {isUser ? (
+          <div className="max-w-[430px] rounded-2xl border border-white/10 bg-[#282A2C] px-4 py-2.5 text-[15px] font-medium leading-[1.45] text-white">
             {message.text}
-          </p>
-        </div>
-      )}
+          </div>
+        ) : (
+          <div className={cn("max-w-[760px]", hideUntilFirstToken && "h-0 overflow-hidden opacity-0")}>
+            <div className="space-y-2.5 text-[16px] leading-[1.65] text-white/90">
+              {assistantBlocks.map((block) => {
+                if (block.kind === "paragraph") {
+                  return (
+                    <p key={block.id} className="whitespace-pre-wrap">
+                      {block.text}
+                    </p>
+                  );
+                }
+
+                if (block.kind === "ordered-list") {
+                  return (
+                    <ol
+                      key={block.id}
+                      start={block.start}
+                      className="ml-5 list-decimal space-y-1.5 marker:font-medium marker:text-white/55"
+                    >
+                      {block.items.map((item, index) => (
+                        <li key={`${block.id}-item-${index}`} className="pl-1">
+                          {item}
+                        </li>
+                      ))}
+                    </ol>
+                  );
+                }
+
+                if (block.kind === "table") {
+                  const minTableWidth = Math.max(520, block.headers.length * 148);
+                  const isDenseTable = block.headers.length >= 6 || block.rows.length >= 14;
+                  return (
+                    <div
+                      key={block.id}
+                      className="overflow-hidden rounded-2xl border border-white/12 bg-[linear-gradient(180deg,rgba(255,255,255,0.035),rgba(255,255,255,0.015))]"
+                    >
+                      <div className="no-scrollbar max-h-[23rem] overflow-auto">
+                        <table
+                          className={cn(
+                            "w-full border-separate border-spacing-0 text-white/88",
+                            isDenseTable ? "text-[12.5px] leading-[1.45]" : "text-[13.5px] leading-[1.5]"
+                          )}
+                          style={{ minWidth: `${minTableWidth}px` }}
+                        >
+                          <thead>
+                            <tr>
+                              {block.headers.map((header, index) => (
+                                <th
+                                  key={`${block.id}-header-${index}`}
+                                  className="sticky top-0 z-10 border-b border-white/12 bg-[linear-gradient(180deg,rgba(20,20,20,0.98),rgba(16,16,16,0.93))] px-3 py-2.5 text-left text-[11.5px] font-semibold uppercase tracking-[0.06em] text-white/72 backdrop-blur supports-[backdrop-filter]:bg-[#141414]/82"
+                                >
+                                  {header}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {block.rows.length === 0 ? (
+                              <tr>
+                                <td
+                                  colSpan={block.headers.length}
+                                  className="border-b border-white/[0.06] px-3 py-3 text-center text-[12.5px] text-white/58"
+                                >
+                                  No data rows
+                                </td>
+                              </tr>
+                            ) : (
+                              block.rows.map((row, rowIndex) => (
+                                <tr
+                                  key={`${block.id}-row-${rowIndex}`}
+                                  className={cn(
+                                    "transition-colors hover:bg-white/[0.04]",
+                                    rowIndex % 2 === 0 ? "bg-black/[0.08]" : "bg-white/[0.02]"
+                                  )}
+                                >
+                                  {row.map((cell, cellIndex) => (
+                                    <td
+                                      key={`${block.id}-row-${rowIndex}-cell-${cellIndex}`}
+                                      className={cn(
+                                        "border-b border-white/[0.06] px-3 py-2.5 align-top whitespace-pre-wrap break-words text-white/86",
+                                        cellIndex === 0 && "font-medium text-white/92",
+                                        isDenseTable ? "max-w-[13rem]" : "max-w-[17rem]"
+                                      )}
+                                    >
+                                      {cell}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (block.kind === "code") {
+                  return <AssistantCodeBlock key={block.id} text={block.text} language={block.language} />;
+                }
+
+                return (
+                  <ul key={block.id} className="ml-5 list-disc space-y-1.5 marker:text-white/55">
+                    {block.items.map((item, index) => (
+                      <li key={`${block.id}-item-${index}`} className="pl-1">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                );
+              })}
+              {showStreamingCursor && (
+                <span className="inline-block h-[1em] w-[2px] align-middle bg-white/60 animate-pulse" />
+              )}
+            </div>
+          </div>
+        )}
+
+        {!isUser && !isGenerating && (
+          <div className="mt-1 flex items-center gap-1 justify-start">
+            {assistantActions.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.id === "copy" ? handleCopy : item.id === "repeat" ? () => onRepeat(message.text) : undefined}
+                className="buttery-bounce inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/40 transition-colors hover:bg-white/[0.08] hover:text-white/80"
+                aria-label={item.label}
+                title={item.label}
+              >
+                <item.icon className="h-3.5 w-3.5" />
+              </button>
+            ))}
+          </div>
+        )}
+
+        {isUser && (
+          <div className="pointer-events-none mt-1 flex items-center justify-end gap-1 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100">
+            {userActions.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.id === "copy" ? handleCopy : () => onRepeat(message.text)}
+                className="buttery-bounce inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/40 transition-colors hover:bg-white/[0.08] hover:text-white/80"
+                aria-label={item.label}
+                title={item.label}
+              >
+                <item.icon className="h-3.5 w-3.5" />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -851,7 +1544,7 @@ function ChatComposer({
   const [isFocused, setIsFocused] = useState(false);
   const composerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const maxTextareaHeight = 180;
+  const maxTextareaHeight = 140;
 
   useEffect(() => {
     if (!textareaRef.current) return;
@@ -878,7 +1571,10 @@ function ChatComposer({
   );
 
   return (
-    <div ref={composerRef} className="rounded-2xl border border-white/10 bg-[#171717]/90 px-4 py-4 backdrop-blur-xl">
+    <div
+      ref={composerRef}
+      className="flex min-h-[92px] flex-col rounded-2xl border border-white/10 bg-[#171717]/90 px-4 pb-3 pt-3 backdrop-blur-xl"
+    >
       <textarea
         ref={textareaRef}
         rows={1}
@@ -900,22 +1596,22 @@ function ChatComposer({
         onFocus={() => setIsFocused(true)}
         onBlur={() => setIsFocused(false)}
         placeholder={isHero ? "How can I help you today?" : "Message Kora AI"}
-        className="min-h-[40px] max-h-[180px] w-full resize-none bg-transparent text-[15px] leading-relaxed text-white placeholder:text-white/50 focus:outline-none [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+        className="min-h-[34px] max-h-[140px] w-full resize-none bg-transparent text-[16px] leading-relaxed text-white placeholder:text-white/50 focus:outline-none [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
       />
 
-      <div className="mt-3 flex items-center justify-between">
+      <div className="mt-auto flex items-center justify-between pt-2">
         <button
           type="button"
-          className="buttery-bounce inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/65 transition-colors hover:bg-white/10 hover:text-white"
+          className="buttery-bounce inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-white/65 transition-colors hover:bg-white/10 hover:text-white"
           aria-label="Attach tool input"
         >
-          <Plus className="h-4 w-4" />
+          <Plus className="h-3.5 w-3.5" />
         </button>
 
         <div className="flex items-center gap-2">
           <button
             type="button"
-            className="buttery-bounce inline-flex h-8 cursor-pointer items-center rounded-full px-2.5 text-[12px] font-medium text-white/65 transition-colors hover:bg-white/10 hover:text-white"
+            className="buttery-bounce inline-flex h-7 cursor-pointer items-center rounded-full px-2.5 text-[11.5px] font-medium text-white/65 transition-colors hover:bg-white/10 hover:text-white"
           >
             OpenRouter
           </button>
@@ -924,39 +1620,17 @@ function ChatComposer({
             onClick={onSend}
             disabled={!value.trim() || isSending}
             className={cn(
-              "buttery-bounce inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-all",
+              "buttery-bounce inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-all",
               value.trim() && !isSending
                 ? "bg-white text-black"
                 : "cursor-not-allowed bg-white/10 text-white/35"
             )}
             aria-label="Send message"
           >
-            {isSending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowUp className="h-3.5 w-3.5" />}
+            {isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
           </button>
         </div>
       </div>
-    </div>
-  );
-}
-
-function FeedbackRow() {
-  return (
-    <div className="chat-row mt-3 flex items-center gap-1">
-      {[
-        { id: "copy", icon: Copy, label: "Copy" },
-        { id: "up", icon: ThumbsUp, label: "Like" },
-        { id: "down", icon: ThumbsDown, label: "Dislike" },
-        { id: "retry", icon: RotateCcw, label: "Regenerate" },
-      ].map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          className="buttery-bounce inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/40 transition-colors hover:bg-white/[0.08] hover:text-white/80"
-          aria-label={item.label}
-        >
-          <item.icon className="h-3.5 w-3.5" />
-        </button>
-      ))}
     </div>
   );
 }
@@ -968,6 +1642,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   const viewportRef = useRef<HTMLElement>(null);
   const threadsRequestRef = useRef(0);
   const messagesRequestRef = useRef(0);
+  const isStreamingRef = useRef(false);
 
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(false);
   const [threads, setThreads] = useState<ThreadRecord[]>([]);
@@ -978,8 +1653,51 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [heroCopy, setHeroCopy] = useState<HeroCopy>(heroCopyOptions[0]!);
-  const isFreshChat = messages.length === 0 && !isLoadingMessages && !isSending;
+  const [heroCopy, setHeroCopy] = useState<HeroCopy>(() => pickRandomHeroCopy());
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const hasResolvedThreadForRoute = isNewRoute || (!isLoadingThreads && Boolean(activeThreadId));
+  const isFreshChat = hasResolvedThreadForRoute && messages.length === 0 && !isLoadingMessages && !isSending;
+  const showConversationLoader =
+    isLoadingMessages || (!isNewRoute && isLoadingThreads && messages.length === 0 && !isSending);
+  const showExecutionTrace = process.env.NEXT_PUBLIC_CHAT_SHOW_EXECUTION_TRACE === "true";
+  const shouldShowScrollToBottom =
+    !isFreshChat && !showConversationLoader && messages.length > 0 && showScrollToBottom;
+  const activeStreamingAssistantMessage = useMemo(() => {
+    if (!isSending) return null;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+      if (message?.role === "assistant") {
+        return message;
+      }
+    }
+    return null;
+  }, [isSending, messages]);
+  const activeStreamingAssistantId = activeStreamingAssistantMessage?.id ?? null;
+  const showThinkingLoader = isSending && (activeStreamingAssistantMessage?.text.length ?? 0) === 0;
+
+  const syncScrollToBottomVisibility = useCallback(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) {
+      setShowScrollToBottom(false);
+      return;
+    }
+
+    const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+    setShowScrollToBottom(distanceFromBottom > 120);
+  }, []);
+
+  const handleScrollToBottom = useCallback(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) {
+      return;
+    }
+
+    viewport.scrollTo({
+      top: viewport.scrollHeight,
+      behavior: "smooth",
+    });
+    setShowScrollToBottom(false);
+  }, []);
 
   const conversations = useMemo<SidebarConversation[]>(
     () =>
@@ -994,9 +1712,13 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   );
 
   const loadThreads = useCallback(
-    async (preferredThreadId?: string | null) => {
+    async (options?: LoadThreadsOptions) => {
+      const preferredThreadId = options?.preferredThreadId;
+      const silent = options?.silent ?? false;
       const requestId = ++threadsRequestRef.current;
-      setIsLoadingThreads(true);
+      if (!silent) {
+        setIsLoadingThreads(true);
+      }
 
       try {
         const response = await fetch("/api/chat/threads?limit=60", { cache: "no-store" });
@@ -1022,11 +1744,11 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
           if (chatIDHash) {
             return routeMatchedThreadId;
           }
-          if (isNewRoute) {
-            return null;
-          }
           if (preferredThreadId && nextThreads.some((thread) => thread.id === preferredThreadId)) {
             return preferredThreadId;
+          }
+          if (isNewRoute) {
+            return null;
           }
           if (current && nextThreads.some((thread) => thread.id === current)) {
             return current;
@@ -1035,10 +1757,14 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         });
       } catch (error) {
         if (requestId === threadsRequestRef.current) {
-          setErrorMessage(error instanceof Error ? error.message : "Unable to load chats.");
+          if (!silent) {
+            setErrorMessage(error instanceof Error ? error.message : "Unable to load chats.");
+          } else {
+            console.warn("Background chat list refresh failed.", error);
+          }
         }
       } finally {
-        if (requestId === threadsRequestRef.current) {
+        if (requestId === threadsRequestRef.current && !silent) {
           setIsLoadingThreads(false);
         }
       }
@@ -1099,6 +1825,32 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   }, [loadThreads]);
 
   useEffect(() => {
+    const refreshThreads = () => {
+      if (document.visibilityState !== "visible") {
+        return;
+      }
+      void loadThreads({ preferredThreadId: activeThreadId, silent: true });
+    };
+
+    const intervalId = window.setInterval(refreshThreads, SIDEBAR_REFRESH_INTERVAL_MS);
+    const onFocus = () => refreshThreads();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        refreshThreads();
+      }
+    };
+
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [activeThreadId, loadThreads]);
+
+  useEffect(() => {
     if (!chatIDHash || isLoadingThreads) {
       return;
     }
@@ -1116,28 +1868,53 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       messagesRequestRef.current += 1;
       setIsLoadingMessages(false);
       setMessages([]);
+      setShowScrollToBottom(false);
       return;
     }
 
-    if (isSending) {
+    if (isStreamingRef.current) {
       return;
     }
 
     setIsLoadingMessages(true);
     setMessages([]);
+    setShowScrollToBottom(false);
     void loadMessages(activeThreadId);
-  }, [activeThreadId, isSending, loadMessages]);
+  }, [activeThreadId, loadMessages]);
 
   useEffect(() => {
-    if (!viewportRef.current) {
+    const viewport = viewportRef.current;
+    if (!viewport) {
       return;
     }
 
-    viewportRef.current.scrollTo({
-      top: viewportRef.current.scrollHeight,
+    const handleScroll = () => {
+      syncScrollToBottomVisibility();
+    };
+
+    handleScroll();
+    viewport.addEventListener("scroll", handleScroll, { passive: true });
+    window.addEventListener("resize", handleScroll);
+
+    return () => {
+      viewport.removeEventListener("scroll", handleScroll);
+      window.removeEventListener("resize", handleScroll);
+    };
+  }, [syncScrollToBottomVisibility]);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) {
+      return;
+    }
+
+    viewport.scrollTo({
+      top: viewport.scrollHeight,
       behavior: "smooth",
     });
-  }, [messages, isSending]);
+    const frameId = window.requestAnimationFrame(syncScrollToBottomVisibility);
+    return () => window.cancelAnimationFrame(frameId);
+  }, [messages, isSending, syncScrollToBottomVisibility]);
 
   const handleSend = useCallback(async () => {
     const content = draft.trim();
@@ -1147,6 +1924,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
 
     setErrorMessage(null);
     setDraft("");
+    isStreamingRef.current = true;
     setIsSending(true);
 
     const now = Date.now();
@@ -1173,8 +1951,11 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       });
 
       if (!response.ok) {
-        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(payload?.error ?? "Unable to send message.");
+        const payload = await readJsonResponse<{ error?: string; code?: string }>(response);
+        const base = payload?.error ?? "Unable to send message.";
+        throw new Error(
+          payload?.code ? `${base} (${payload.code}, status ${response.status})` : `${base} (status ${response.status})`
+        );
       }
 
       await parseStream(response, (event) => {
@@ -1204,8 +1985,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         if (isNewRoute) {
           router.replace(`/chat/${encodeChatIdHash(resolvedThreadId)}`);
         }
-        await loadThreads(resolvedThreadId);
-        await loadMessages(resolvedThreadId);
+        await loadThreads({ preferredThreadId: resolvedThreadId });
       } else {
         await loadThreads();
       }
@@ -1213,8 +1993,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       setErrorMessage(error instanceof Error ? error.message : "Unable to send message.");
 
       if (resolvedThreadId) {
-        await loadThreads(resolvedThreadId);
-        await loadMessages(resolvedThreadId);
+        await loadThreads({ preferredThreadId: resolvedThreadId });
       } else {
         setMessages((current) =>
           current.filter(
@@ -1223,9 +2002,10 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         );
       }
     } finally {
+      isStreamingRef.current = false;
       setIsSending(false);
     }
-  }, [activeThreadId, draft, isNewRoute, isSending, loadMessages, loadThreads, router]);
+  }, [activeThreadId, draft, isNewRoute, isSending, loadThreads, router]);
 
   useGSAP(
     () => {
@@ -1275,13 +2055,14 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   );
 
   return (
-    <div ref={containerRef} className="relative flex h-screen w-full overflow-hidden bg-[#0a0a0a]">
+    <div ref={containerRef} className="relative flex h-screen h-[100dvh] w-full overflow-hidden bg-[#0a0a0a]">
       <DashboardSidebar
         isExpanded={isSidebarExpanded}
         setIsExpanded={setIsSidebarExpanded}
         conversations={conversations}
         isLoading={isLoadingThreads}
         onSelectConversation={(id) => {
+          if (isSending) return;
           if (id === activeThreadId) return;
           setErrorMessage(null);
           setIsLoadingMessages(true);
@@ -1290,6 +2071,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
           router.push(`/chat/${encodeChatIdHash(id)}`);
         }}
         onNewChat={() => {
+          if (isSending) return;
           setErrorMessage(null);
           setActiveThreadId(null);
           setMessages([]);
@@ -1300,17 +2082,23 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         }}
       />
 
-      <main className="relative flex-1 overflow-hidden bg-[radial-gradient(circle_at_top,rgba(255,255,255,0.06),rgba(0,0,0,0)_42%)]">
+      <main className="relative flex-1 min-h-0 min-w-0 overflow-hidden bg-[#0a0a0a]">
         <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center px-4 py-5 sm:px-6">
           <span className="text-[17px] font-semibold uppercase tracking-[0.12em] text-white/80">Kora AI</span>
         </div>
 
-        <div className="flex h-full flex-col px-2 pb-4 pt-14 sm:px-4 sm:pt-16 lg:px-6">
+        <div className="flex h-full min-h-0 flex-col px-2 pb-0 pt-14 sm:px-4 sm:pt-16 lg:px-6">
           <section
             ref={viewportRef}
-            className="flex-1 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+            className="flex-1 min-h-0 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
           >
-            <div className={cn("mx-auto w-full px-2 pb-10 pt-8 sm:px-4", chatWidthClass)}>
+            <div
+              className={cn(
+                "mx-auto w-full px-2 pt-8 sm:px-4",
+                chatWidthClass,
+                isFreshChat ? "pb-[24vh] sm:pb-[26vh]" : "pb-6"
+              )}
+            >
               {isFreshChat ? (
                 <div className="chat-row pt-[7vh] text-center">
                   <div className="relative mx-auto max-w-[760px]">
@@ -1326,31 +2114,75 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
                 </div>
               ) : (
                 <div className="space-y-5">
-                  {messages.map((message) => (
-                    <ChatMessageItem key={message.id} message={message} />
-                  ))}
+                  {messages.map((message) => {
+                    const isStreamingMessage = isSending && message.id === activeStreamingAssistantId;
+                    return (
+                      <ChatMessageItem
+                        key={message.id}
+                        message={message}
+                        onRepeat={setDraft}
+                        isGenerating={isStreamingMessage}
+                      />
+                    );
+                  })}
 
-                  {isLoadingMessages && (
-                    <div className="chat-row flex items-center gap-2 text-[13px] text-white/55">
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Loading conversation...
+                  {showThinkingLoader && (
+                    <div className="chat-row">
+                      <div className="inline-flex items-center gap-2 rounded-full border border-white/12 bg-white/[0.04] px-3 py-1.5 text-[12px] font-medium text-white/70">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-white/80" />
+                        <AnimatedShinyText
+                          shimmerWidth={148}
+                          animationDuration={1.8}
+                          className="[background-image:linear-gradient(110deg,rgba(255,255,255,0.26),rgba(255,255,255,1),rgba(255,255,255,0.26))] mx-0 max-w-none text-[12px] font-medium tracking-[0.01em]"
+                        >
+                          Kora is thinking
+                        </AnimatedShinyText>
+                      </div>
                     </div>
                   )}
 
-                  {isSending && <ToolExecutionPanel />}
+                  {showConversationLoader && (
+                    <div className="chat-row">
+                      <div className="inline-flex items-center gap-2 text-[12px] font-medium tracking-[0.01em] text-white/62">
+                        <span className="inline-flex items-center gap-1">
+                          <span className="h-1.5 w-1.5 rounded-full bg-white/45 animate-pulse [animation-delay:-0.24s]" />
+                          <span className="h-1.5 w-1.5 rounded-full bg-white/58 animate-pulse [animation-delay:-0.12s]" />
+                          <span className="h-1.5 w-1.5 rounded-full bg-white/72 animate-pulse" />
+                        </span>
+                        <span>Restoring conversation</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {isSending && showExecutionTrace && <ToolExecutionPanel />}
                 </div>
               )}
-
-              {messages.length > 0 && !isSending && <FeedbackRow />}
             </div>
           </section>
 
           <div
-              className={cn(
-              "composer-shell mx-auto w-full px-2 transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:px-4",
-              composerWidthClass,
-              isFreshChat ? "-translate-y-[22vh] sm:-translate-y-[24vh]" : "translate-y-0"
+            className={cn(
+              "pointer-events-none absolute bottom-[calc(8.25rem+max(env(safe-area-inset-bottom),0px))] right-4 z-30 transition-all duration-250 ease-out sm:right-6",
+              shouldShowScrollToBottom ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0"
             )}
+          >
+            <button
+              type="button"
+              onClick={handleScrollToBottom}
+              aria-label="Scroll to latest messages"
+              className="buttery-bounce pointer-events-auto inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-[#171717]/90 text-white/74 shadow-[0_8px_24px_rgba(0,0,0,0.32)] backdrop-blur-md transition-colors hover:border-white/26 hover:text-white"
+            >
+              <ArrowDown className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div
+            className={cn(
+              "composer-shell mx-auto w-full shrink-0 px-0 pt-1 transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:px-0",
+              composerWidthClass,
+              isFreshChat ? "-translate-y-[10vh] sm:-translate-y-[12vh]" : "translate-y-0"
+            )}
+            style={{ paddingBottom: "max(env(safe-area-inset-bottom), 0.5rem)" }}
           >
             {errorMessage && (
               <p className="mb-2 rounded-md border border-red-400/25 bg-red-500/12 px-3 py-2 text-[12.5px] text-red-100">
@@ -1364,6 +2196,9 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
               isSending={isSending}
               isHero={isFreshChat}
             />
+            <p className="mt-2 px-1 text-center text-[11.5px] text-white/45">
+              Kora is AI and can make mistakes. Please double-check cited sources.
+            </p>
             {isFreshChat && (
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2 transition-[opacity,transform] duration-[450ms] ease-out">
                 {[

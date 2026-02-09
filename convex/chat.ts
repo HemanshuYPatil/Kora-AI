@@ -138,3 +138,29 @@ export const appendMessage = mutationGeneric({
     return { messageId, createdAt };
   },
 });
+
+export const updateThreadTitle = mutationGeneric({
+  args: {
+    serverSecret: v.string(),
+    userId: v.id("authUsers"),
+    threadId: v.id("chatThreads"),
+    titleCiphertext: v.string(),
+    updatedAt: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    assertServerAccess(args.serverSecret);
+
+    const thread = await ctx.db.get(args.threadId);
+    if (!thread || thread.userId !== args.userId) {
+      throw new Error("Unauthorized.");
+    }
+
+    const updatedAt = args.updatedAt ?? Date.now();
+    await ctx.db.patch(args.threadId, {
+      titleCiphertext: args.titleCiphertext,
+      updatedAt,
+    });
+
+    return { updatedAt };
+  },
+});
