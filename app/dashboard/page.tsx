@@ -4,116 +4,339 @@ import { useRef, useState } from "react";
 import { gsap, useGSAP } from "@/lib/gsap";
 import {
   Plus,
-  Cpu,
-  ArrowRight,
+  ArrowUp,
+  ChevronDown,
   Menu,
   SquarePen,
   Search,
   Server,
   Pin,
   Settings,
+  MoreHorizontal,
+  Pencil,
+  Share2,
+  Trash2,
+  Copy,
+  ThumbsUp,
+  ThumbsDown,
+  RotateCcw,
+  ListChecks,
+  Wrench,
+  CircleCheckBig,
+  Globe,
+  Loader2,
+  type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 
 const recentConversations = [
-  { id: "c1", title: "Build Free No-Code MCP SaaS", pinned: true },
-  { id: "c2", title: "SaaS Ideas for Startup Growth", pinned: true },
-  { id: "c3", title: "Advanced MCP Server Creation Platf...", pinned: false },
-  { id: "c4", title: "AI Business Growth Application Ideas", pinned: false },
-  { id: "c5", title: "Mastering Veo 3 Video Prompts", pinned: false },
-  { id: "c6", title: "Alter.AI Marketing Strategy Analysis", pinned: false },
-  { id: "c7", title: "Free Instagram Marketing Tools", pinned: false },
-  { id: "c8", title: "Gemini CLI Auto-Approve Not Working", pinned: false },
-  { id: "c9", title: "Update Incorrect Credit Card Email", pinned: false },
-  { id: "c10", title: "Office Word MCP Server Setup", pinned: false },
+  {
+    id: "c1",
+    title: "Weather Tool Trial",
+    preview: "Checked weather via Google MCP bridge.",
+    updatedAt: "Now",
+    pinned: true,
+    active: true,
+  },
+  {
+    id: "c2",
+    title: "Slack Incident Scan",
+    preview: "Pulled 7-day summary from ops channel.",
+    updatedAt: "16m",
+    pinned: true,
+    active: false,
+  },
+  {
+    id: "c3",
+    title: "CRM Sync Assistant",
+    preview: "Drafted extraction flow and token handling.",
+    updatedAt: "41m",
+    pinned: false,
+    active: false,
+  },
+  {
+    id: "c4",
+    title: "Notion Documentation Index",
+    preview: "Indexed launch checklist and runbooks.",
+    updatedAt: "1h",
+    pinned: false,
+    active: false,
+  },
+  {
+    id: "c5",
+    title: "Linear Deployment Digest",
+    preview: "Compiled blockers and rollout confidence.",
+    updatedAt: "Yesterday",
+    pinned: false,
+    active: false,
+  },
 ] as const;
 
-const statusPhrases = [
-  "Systems nominal. Drama temporarily out of service.",
-  "All green lights. Catastrophe postponed until further notice.",
-  "Everything is stable, which feels suspicious.",
-  "No incidents detected. Yes, we checked twice.",
-  "Platform is humming. Coffee is still mandatory.",
-  "All systems normal. Expectations responsibly lowered.",
-  "Nothing is on fire. Yet. Progress.",
-  "Uptime excellent, ego calibrated, chaos deferred.",
-  "Diagnostics passed. Miracles not included.",
-  "Control center online. Panic button remains decorative.",
-  "Engines smooth. Deadlines less so.",
-  "Signals clean. Vibes professionally chaotic.",
-  "Performance healthy. Your inbox, probably not.",
-  "Telemetry crisp. Human decisions still in beta.",
-  "Everything responds instantly, unlike stakeholders.",
-  "Status: operational. Mood: politely sarcastic.",
-  "No alarms. Just ambition and mild overconfidence.",
-  "System ready. Consequences loading in background.",
-  "Servers synchronized. Sleep schedule unsynchronized.",
-  "All checks passed. Now let's pretend this was easy.",
+const chatMessages = [
+  { id: "m1", role: "user", time: "11:42 AM", text: "run any random tool that you have" },
+  {
+    id: "m2",
+    role: "assistant",
+    time: "11:42 AM",
+    text: "Sure. I will run a weather tool so you can see exactly how tool execution appears in chat.",
+  },
+  {
+    id: "m3",
+    role: "assistant",
+    time: "11:43 AM",
+    text: "Nagpur is currently 76F and sunny. Forecast stays warm through Friday with low rain probability.",
+  },
 ] as const;
 
-const phraseOrderStorageKey = "kora.dashboard.status-phrase-order.v1";
-const phraseCursorStorageKey = "kora.dashboard.status-phrase-cursor.v1";
+const toolExecution = {
+  name: "weather.getCurrentAndForecast",
+  status: "Completed",
+  server: "weather-service-mcp",
+  description: "Fetched current weather and 5-day forecast from MCP tool.",
+} as const;
 
-function createShuffledIndices(length: number) {
-  const order = Array.from({ length }, (_, index) => index);
+const toolPlanItems = [
+  { id: "p1", label: "Resolve requested city", state: "done" },
+  { id: "p2", label: "Call weather MCP tool", state: "done" },
+  { id: "p3", label: "Format concise summary", state: "done" },
+] as const;
 
-  for (let index = order.length - 1; index > 0; index -= 1) {
-    const randomIndex = Math.floor(Math.random() * (index + 1));
-    [order[index], order[randomIndex]] = [order[randomIndex], order[index]];
-  }
+const toolSelectionItems = [
+  {
+    id: "t1",
+    name: "weather.getCurrentAndForecast",
+    note: "Best match for current + 5-day weather request.",
+    selected: true,
+  },
+  {
+    id: "t2",
+    name: "news.getHeadlines",
+    note: "Skipped: unrelated to weather request.",
+    selected: false,
+  },
+] as const;
 
-  return order;
-}
+const webSearchExecution = {
+  label: "Searched the web",
+  query: "Anthropic global hackathon 2026",
+  results: [
+    {
+      id: "r1",
+      source: "AI",
+      title: "Anthropic hackathons spotlight new AI projects at 67 Austin and beyond",
+      domain: "codeinnovations.com",
+    },
+    {
+      id: "r2",
+      source: "AL",
+      title: "Built with Opus 4.6: The Code Build Hackathon",
+      domain: "algo-mania.com",
+    },
+    {
+      id: "r3",
+      source: "D",
+      title: "Anthropic x USC Hackathon: Build with Anthropic's state-of-the-art models",
+      domain: "anthropic-usc-hackathon.devpost.com",
+    },
+    {
+      id: "r4",
+      source: "T",
+      title: "Announcing Built with Opus 4.6: a virtual code hackathon",
+      domain: "threads.com",
+    },
+    {
+      id: "r5",
+      source: "D",
+      title: "Anthropic x WiCS Hackathon: participants receive API credits and mentorship",
+      domain: "anthropic-wics-hackathon.devpost.com",
+    },
+  ],
+} as const;
 
-function parseStoredOrder(value: string | null, length: number) {
-  if (!value) return null;
+const chatWidthClass = "max-w-[860px]";
 
-  try {
-    const parsed = JSON.parse(value);
-    if (!Array.isArray(parsed) || parsed.length !== length) return null;
+type TraceRow = {
+  id: string;
+  badge: string;
+  title: string;
+  detail?: string;
+  meta: string;
+  metaTone?: "default" | "success" | "accent";
+  state?: "done" | "running" | "queued" | "skipped";
+};
 
-    const hasOnlyValidIndices = parsed.every(
-      (item) => Number.isInteger(item) && item >= 0 && item < length
-    );
-    if (!hasOnlyValidIndices) return null;
-    if (new Set(parsed).size !== length) return null;
+type TraceSectionData = {
+  id: string;
+  title: string;
+  query: string;
+  countLabel: string;
+  status: "completed" | "running" | "queued";
+  statusDetail: string;
+  completionLabel: string;
+  icon: LucideIcon;
+  rows: TraceRow[];
+};
 
-    return parsed as number[];
-  } catch {
-    return null;
-  }
-}
+type AgentTimelineItem =
+  | { id: string; kind: "trace"; data: TraceSectionData }
+  | { id: string; kind: "note"; message: string };
 
-function getNextStatusPhraseIndex(length: number) {
-  if (typeof window === "undefined") {
-    return 0;
-  }
+function TraceSection({
+  data,
+  isOpen,
+  onToggle,
+}: {
+  data: TraceSectionData;
+  isOpen: boolean;
+  onToggle: () => void;
+}) {
+  const {
+    title: sectionTitle,
+    query: sectionQuery,
+    countLabel: sectionCountLabel,
+    status: sectionStatus,
+    statusDetail: sectionStatusDetail,
+    completionLabel: sectionCompletionLabel,
+    rows: sectionRows,
+  } = data;
 
-  let order =
-    parseStoredOrder(window.localStorage.getItem(phraseOrderStorageKey), length) ??
-    createShuffledIndices(length);
+  const statusLabel =
+    sectionStatus === "completed" ? "Completed" : sectionStatus === "running" ? "Running" : "Queued";
 
-  const storedCursor = Number.parseInt(
-    window.localStorage.getItem(phraseCursorStorageKey) ?? "0",
-    10
+  return (
+    <section className="py-0.5">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={isOpen}
+        className="group flex w-full cursor-pointer items-center justify-between gap-3 py-2.5 text-left transition-colors"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-[13px] font-medium text-white/88">{sectionTitle}</span>
+          <ChevronDown
+            className={cn("h-3.5 w-3.5 text-white/45 transition-transform duration-300", isOpen && "rotate-180")}
+          />
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="text-[11px] text-white/52">{sectionCountLabel}</span>
+          <span
+            className={cn(
+              "rounded-full px-2 py-0.5 text-[9px] font-semibold uppercase tracking-[0.09em]",
+              sectionStatus === "completed"
+                ? "bg-emerald-300/14 text-emerald-200"
+                : sectionStatus === "running"
+                  ? "bg-[#f1b08a]/15 text-[#f1b08a]"
+                  : "bg-white/[0.08] text-white/62"
+            )}
+          >
+            {statusLabel}
+          </span>
+        </div>
+      </button>
+
+      <div
+        className={cn(
+          "grid transition-[grid-template-rows,opacity] duration-300 ease-out",
+          isOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-60"
+        )}
+      >
+        <div className="overflow-hidden">
+          <div className="pb-3 pl-2 pr-1 pt-0.5">
+            <div>
+              <div className="px-3 py-2">
+                <p className="text-[10px] font-medium uppercase tracking-[0.11em] text-white/35">Context</p>
+                <p className="mt-1 text-[12px] font-medium text-[#f1b08a]">{sectionQuery}</p>
+              </div>
+
+              <div className="px-2 py-2">
+                <div className="max-h-44 overflow-y-auto rounded-lg [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+                  {sectionRows.map((row, index) => (
+                    <div
+                      key={row.id}
+                      className={cn(
+                        "flex items-start gap-2.5 rounded-md px-2.5 py-2 transition-[opacity,transform,background-color] duration-300",
+                        row.state === "running" && "bg-white/[0.03]",
+                        isOpen ? "translate-y-0 opacity-100" : "translate-y-1 opacity-0"
+                      )}
+                      style={{ transitionDelay: `${index * 45}ms` }}
+                    >
+                      <span
+                        className={cn(
+                          "mt-0.5 inline-flex h-4.5 min-w-4.5 items-center justify-center rounded px-1 text-[9px] font-semibold",
+                          row.state === "done"
+                            ? "bg-emerald-300/16 text-emerald-200"
+                            : row.state === "running"
+                              ? "bg-[#f1b08a]/15 text-[#f1b08a]"
+                              : row.state === "skipped"
+                                ? "bg-white/[0.04] text-white/45"
+                                : "bg-white/[0.06] text-white/62"
+                        )}
+                      >
+                        {row.badge}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[12.5px] text-white/84">{row.title}</p>
+                        {row.detail && <p className="mt-0.5 text-[11px] text-white/48">{row.detail}</p>}
+                      </div>
+                      <div className="mt-0.5 flex shrink-0 items-center gap-1.5">
+                        {row.state === "running" && <Loader2 className="h-3 w-3 animate-spin text-[#f1b08a]" />}
+                        <span
+                          className={cn(
+                            "text-[11px]",
+                            row.metaTone === "success"
+                              ? "text-emerald-200"
+                              : row.metaTone === "accent"
+                                ? "text-[#f1b08a]"
+                                : "text-white/46"
+                          )}
+                        >
+                          {row.meta}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {sectionStatus === "running" && (
+                <div className="px-4 pb-2">
+                  <div className="h-1.5 w-36 rounded-full bg-white/[0.09] animate-pulse" />
+                  <div className="mt-1.5 h-1.5 w-24 rounded-full bg-white/[0.07] animate-pulse" />
+                </div>
+              )}
+
+              <div
+                className={cn(
+                  "flex items-center gap-2 px-3 py-2.5 text-[12px] font-medium",
+                  sectionStatus === "completed"
+                    ? "text-emerald-200"
+                    : sectionStatus === "running"
+                      ? "text-[#f1b08a]"
+                      : "text-white/62"
+                )}
+              >
+                {sectionStatus === "running" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CircleCheckBig className="h-3.5 w-3.5" />
+                )}
+                <span>{sectionCompletionLabel}</span>
+                <span className="text-[11px] font-medium text-white/45">{sectionStatusDetail}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   );
-  let cursor = Number.isNaN(storedCursor) ? 0 : storedCursor;
-  if (cursor < 0 || cursor >= order.length) {
-    cursor = 0;
-  }
-
-  const nextIndex = order[cursor] ?? 0;
-  cursor += 1;
-
-  if (cursor >= order.length) {
-    order = createShuffledIndices(length);
-    cursor = 0;
-  }
-
-  window.localStorage.setItem(phraseOrderStorageKey, JSON.stringify(order));
-  window.localStorage.setItem(phraseCursorStorageKey, String(cursor));
-
-  return nextIndex;
 }
 
 function DashboardSidebar({
@@ -124,6 +347,7 @@ function DashboardSidebar({
   setIsExpanded: (val: boolean) => void;
 }) {
   const sidebarRef = useRef<HTMLDivElement>(null);
+  const hasRecentConversations = recentConversations.length > 0;
 
   useGSAP(
     () => {
@@ -152,34 +376,30 @@ function DashboardSidebar({
       )}
       style={{ flexBasis: isExpanded ? 300 : 60 }}
     >
-      {/* Top Header */}
       <div className="flex h-14 w-full shrink-0 items-center px-2.5">
         <button
           onClick={() => setIsExpanded(!isExpanded)}
-          className="sidebar-anim flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-white/70 transition-colors hover:bg-white/5 hover:text-white"
+          className="sidebar-anim buttery-bounce flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-white/70 transition-colors hover:bg-white/5 hover:text-white"
         >
-          <Menu size={20} className="sidebar-icon" />
+          <Menu size={20} className="sidebar-icon buttery-bounce" />
         </button>
         <div
           className={cn(
             "ml-auto overflow-hidden transition-all duration-300 ease-out",
-            isExpanded ? "w-10 opacity-100" : "w-0 opacity-0 pointer-events-none"
+            isExpanded ? "w-10 opacity-100" : "pointer-events-none w-0 opacity-0"
           )}
         >
-          <button className="sidebar-anim flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-white/70 transition-colors hover:bg-white/5 hover:text-white">
-            <Search size={20} className="sidebar-icon" />
+          <button className="sidebar-anim buttery-bounce flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-white/70 transition-colors hover:bg-white/5 hover:text-white">
+            <Search size={20} className="sidebar-icon buttery-bounce" />
           </button>
         </div>
       </div>
 
       <div className="flex-1 overflow-y-auto overscroll-contain px-2.5 py-2 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-        {/* New Chat Section */}
         <div className="mb-2">
-          <button
-            className="sidebar-anim group relative flex h-10 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/90 transition-all hover:bg-white/[0.08]"
-          >
+          <button className="sidebar-anim buttery-bounce group relative flex h-10 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/90 transition-all hover:bg-white/[0.08]">
             <span className="pointer-events-none absolute left-0 top-0 flex h-10 w-10 items-center justify-center">
-              <SquarePen size={20} className="sidebar-icon shrink-0" />
+              <SquarePen size={20} className="sidebar-icon buttery-bounce shrink-0" />
             </span>
             <span
               className={cn(
@@ -192,54 +412,87 @@ function DashboardSidebar({
           </button>
         </div>
 
-        {/* MCP Servers */}
-        <div className="mb-6">
-          <button
-            className="sidebar-anim group relative flex h-10 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-all hover:bg-white/5 hover:text-white"
-          >
-              <span className="pointer-events-none absolute left-0 top-0 flex h-10 w-10 items-center justify-center">
-                <Server size={20} className="sidebar-icon shrink-0" />
-              </span>
-              <span
-                className={cn(
-                  "ml-10 truncate whitespace-nowrap pr-3 text-[14px] font-medium transition-all duration-300 ease-out",
-                  isExpanded ? "max-w-[220px] translate-x-0 pl-3 opacity-100" : "max-w-0 -translate-x-1 pl-0 opacity-0"
-                )}
-              >
-                MCP Servers
-              </span>
+        <div className={cn(hasRecentConversations ? "mb-6" : "mb-2")}>
+          <button className="sidebar-anim buttery-bounce group relative flex h-10 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-all hover:bg-white/5 hover:text-white">
+            <span className="pointer-events-none absolute left-0 top-0 flex h-10 w-10 items-center justify-center">
+              <Server size={20} className="sidebar-icon buttery-bounce shrink-0" />
+            </span>
+            <span
+              className={cn(
+                "ml-10 truncate whitespace-nowrap pr-3 text-[14px] font-medium transition-all duration-300 ease-out",
+                isExpanded ? "max-w-[220px] translate-x-0 pl-3 opacity-100" : "max-w-0 -translate-x-1 pl-0 opacity-0"
+              )}
+            >
+              MCP Servers
+            </span>
           </button>
         </div>
 
-        {/* Chats Section */}
-        <div
-          className={cn(
-            "sidebar-anim space-y-0.5 overflow-hidden transition-all duration-300 ease-out",
-            isExpanded ? "max-h-[1200px] opacity-100" : "pointer-events-none max-h-0 opacity-0"
-          )}
-        >
-          <h3 className="mb-2 px-3 text-[14px] font-semibold text-white/90">Chats</h3>
-          {recentConversations.map((chat) => (
-            <button
-              key={chat.id}
-              className="sidebar-anim group flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-left text-[14px] text-white/60 transition-colors hover:bg-white/5 hover:text-white overflow-hidden"
-            >
-              <span className="truncate pr-4 leading-relaxed">{chat.title}</span>
-              {chat.pinned && (
-                <Pin size={14} className="sidebar-icon shrink-0 text-white/20 group-hover:text-white/40" fill="currentColor" />
-              )}
-            </button>
-          ))}
-        </div>
+        {hasRecentConversations && (
+          <div
+            className={cn(
+              "sidebar-anim space-y-0.5 overflow-hidden transition-all duration-300 ease-out",
+              isExpanded ? "max-h-[1200px] opacity-100" : "pointer-events-none max-h-0 opacity-0"
+            )}
+          >
+            <h3 className="mb-2 px-3 text-[14px] font-semibold text-white/90">Chats</h3>
+            {recentConversations.map((chat) => (
+              <div
+                key={chat.id}
+                className="sidebar-anim group flex w-full items-center rounded-xl text-[14px] text-white/60 transition-colors hover:bg-white/5 hover:text-white"
+              >
+                <button type="button" className="buttery-bounce min-w-0 flex-1 cursor-pointer px-3 py-2 text-left">
+                  <span className="block truncate pr-2 leading-relaxed">{chat.title}</span>
+                </button>
+
+                <div className="flex items-center gap-1 pr-1.5">
+                  {chat.pinned && (
+                    <Pin size={14} className="sidebar-icon shrink-0 text-white/20 transition-colors group-hover:text-white/40" fill="currentColor" />
+                  )}
+
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label={`Actions for ${chat.title}`}
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-white/45 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-white/[0.06] hover:text-white/85 group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:bg-white/[0.08] data-[state=open]:text-white/90 data-[state=open]:opacity-100"
+                      >
+                        <MoreHorizontal className="sidebar-icon h-4 w-4" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      align="end"
+                      side="bottom"
+                      sideOffset={6}
+                      collisionPadding={10}
+                      className="w-40 border-white/10 bg-[#111111] p-1 text-white shadow-[0_14px_34px_rgba(0,0,0,0.45)] data-[state=open]:animate-none data-[state=closed]:animate-none"
+                    >
+                      <DropdownMenuItem className="cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-white/85 focus:bg-white/[0.08] focus:text-white">
+                        <Pencil className="mr-2 h-4 w-4" />
+                        <span>Rename</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuItem className="cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-white/85 focus:bg-white/[0.08] focus:text-white">
+                        <Share2 className="mr-2 h-4 w-4" />
+                        <span>Share</span>
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator className="bg-white/10" />
+                      <DropdownMenuItem className="cursor-pointer rounded-md px-2.5 py-2 text-[13px] text-red-400 focus:bg-red-500/10 focus:text-red-300">
+                        <Trash2 className="mr-2 h-4 w-4" />
+                        <span>Delete</span>
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Footer */}
       <div className="mt-auto flex w-full shrink-0 justify-center border-t border-white/[0.03] p-2.5">
-        <button
-          className="sidebar-anim group relative flex h-11 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-colors hover:bg-white/5 hover:text-white"
-        >
+        <button className="sidebar-anim buttery-bounce group relative flex h-11 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-colors hover:bg-white/5 hover:text-white">
           <span className="pointer-events-none absolute left-0 top-0 flex h-11 w-10 items-center justify-center">
-            <Settings size={20} className="sidebar-icon shrink-0" />
+            <Settings size={20} className="sidebar-icon buttery-bounce shrink-0" />
           </span>
           <span
             className={cn(
@@ -255,69 +508,266 @@ function DashboardSidebar({
   );
 }
 
-function CommandBar() {
-  const [isFocused, setIsFocused] = useState(false);
-  const [value, setValue] = useState("");
-  const barRef = useRef<HTMLDivElement>(null);
-
-  useGSAP(() => {
-    if (!barRef.current) return;
-    
-    gsap.to(barRef.current, {
-      borderColor: isFocused ? "rgba(255,255,255,0.2)" : "rgba(255,255,255,0.1)",
-      backgroundColor: isFocused ? "rgba(26,26,26,0.8)" : "rgba(26,26,26,0.5)",
-      duration: 0.3,
-      ease: "power2.out"
-    });
-  }, { dependencies: [isFocused], scope: barRef });
+function ChatMessageItem({ message }: { message: (typeof chatMessages)[number] }) {
+  const isUser = message.role === "user";
 
   return (
-    <div className="relative mx-auto w-full max-w-2xl px-4 sm:px-0">
-      <div 
-        ref={barRef}
-        className="relative flex w-full flex-col overflow-hidden rounded-[26px] border border-white/10 bg-[#1a1a1a]/50 backdrop-blur-xl transition-all duration-300"
-      >
-        <div className="px-5 pt-2">
-             <textarea
-                rows={1}
-                value={value}
-                onChange={(e) => {
-                    setValue(e.target.value);
-                    e.target.style.height = "auto";
-                    e.target.style.height = `${e.target.scrollHeight}px`;
-                }}
-                onFocus={() => setIsFocused(true)}
-                onBlur={() => setIsFocused(false)}
-                placeholder="How can Kora help you today?"
-                className="min-h-[60px] w-full resize-none bg-transparent py-4 text-[17px] font-normal leading-relaxed text-white placeholder:text-white/20 focus:outline-none"
-             />
+    <div className={cn("chat-row flex", isUser ? "justify-end" : "justify-start")}>
+      {isUser ? (
+        <div className="max-w-[430px] rounded-2xl border border-white/10 bg-[#282A2C] px-4 py-2.5 text-[14px] font-medium leading-[1.4] text-white">
+          {message.text}
         </div>
-        
-        <div className="flex h-[52px] items-center justify-between px-3 pb-3">
-            <div className="flex items-center gap-1">
-                <button className="group flex h-9 w-9 items-center justify-center rounded-full text-white/40 transition-all hover:bg-white/5 hover:text-white">
-                    <Plus className="h-5 w-5 transition-transform duration-200 group-hover:rotate-90" />
-                </button>
-                <div className="h-4 w-[1px] bg-white/5 mx-1" />
-                <button className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium text-white/30 transition-colors hover:bg-white/5 hover:text-white/60">
-                    <Cpu className="h-3.5 w-3.5" />
-                    <span>Select Model</span>
-                </button>
-            </div>
-            
-            <button 
-                disabled={!value.trim()}
-                className={`flex h-9 w-9 items-center justify-center rounded-full transition-all duration-300 ${
-                    value.trim() 
-                    ? "bg-white text-black scale-100 opacity-100 shadow-[0_0_15px_rgba(255,255,255,0.2)]" 
-                    : "bg-white/10 text-white/45 scale-95 opacity-90 cursor-not-allowed"
-                }`}
-            >
-                <ArrowRight className={`h-4 w-4 transition-all duration-300 ${value.trim() ? "translate-x-0 opacity-100" : "translate-x-0 opacity-70"}`} />
-            </button>
+      ) : (
+        <div className="max-w-[760px]">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-white/45">Kora Agent | {message.time}</p>
+          <p className="mt-1.5 text-[15px] leading-[1.6] text-white/90">{message.text}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToolExecutionPanel() {
+  const completedPlanCount = toolPlanItems.filter((item) => item.state === "done").length;
+  const selectedToolCount = toolSelectionItems.filter((item) => item.selected).length;
+  const planRows: TraceRow[] = toolPlanItems.map((item, index) => ({
+    id: item.id,
+    badge: String(index + 1),
+    title: item.label,
+    detail:
+      index === 0
+        ? "Normalize the city and country from user request."
+        : index === 1
+          ? "Choose MCP weather tool with best schema match."
+          : "Compose concise response from tool payload.",
+    meta: item.state === "done" ? "Done" : "Pending",
+    metaTone: item.state === "done" ? "success" : "default",
+    state: item.state === "done" ? "done" : "queued",
+  }));
+
+  const selectionRows: TraceRow[] = toolSelectionItems.map((tool, index) => ({
+    id: tool.id,
+    badge: `${index + 1}`,
+    title: tool.name,
+    detail: tool.note,
+    meta: tool.selected ? "Selected" : "Skipped",
+    metaTone: tool.selected ? "success" : "default",
+    state: tool.selected ? "done" : "skipped",
+  }));
+
+  const executionRows: TraceRow[] = webSearchExecution.results.map((result) => ({
+    id: result.id,
+    badge: result.source,
+    title: result.title,
+    detail:
+      result.id === "r3"
+        ? "Extracting and validating details from source."
+        : result.id === "r4" || result.id === "r5"
+          ? "Waiting in queue for next fetch cycle."
+          : "Indexed and added to result context.",
+    meta:
+      result.id === "r3" ? "Running" : result.id === "r4" || result.id === "r5" ? "Queued" : result.domain,
+    metaTone: result.id === "r3" ? "accent" : result.id === "r4" || result.id === "r5" ? "default" : "success",
+    state: result.id === "r3" ? "running" : result.id === "r4" || result.id === "r5" ? "queued" : "done",
+  }));
+
+  const executionTimeline: AgentTimelineItem[] = [
+    {
+      id: "trace-plan",
+      kind: "trace",
+      data: {
+        id: "trace-plan",
+        title: "Planned the workflow",
+        query: "Mapped execution path before calling any MCP tool.",
+        countLabel: `${completedPlanCount}/${toolPlanItems.length} items`,
+        status: "completed",
+        statusDetail: "3 tasks complete",
+        completionLabel: "Plan ready",
+        icon: ListChecks,
+        rows: planRows,
+      },
+    },
+    {
+      id: "note-after-plan",
+      kind: "note",
+      message: "Agent validated the plan and prepared tool shortlist.",
+    },
+    {
+      id: "trace-selection",
+      kind: "trace",
+      data: {
+        id: "trace-selection",
+        title: "Selected tools",
+        query: "Evaluated available tools and kept only relevant matches.",
+        countLabel: `${selectedToolCount}/${toolSelectionItems.length} selected`,
+        status: "completed",
+        statusDetail: "Primary tool locked",
+        completionLabel: "Selection complete",
+        icon: Wrench,
+        rows: selectionRows,
+      },
+    },
+    {
+      id: "note-after-selection",
+      kind: "note",
+      message: "Chosen tool queued. Agent started live execution.",
+    },
+    {
+      id: "trace-execution",
+      kind: "trace",
+      data: {
+        id: "trace-execution",
+        title: webSearchExecution.label,
+        query: webSearchExecution.query,
+        countLabel: `${webSearchExecution.results.length} results`,
+        status: "running",
+        statusDetail: "2/5 processed",
+        completionLabel: "Execution in progress",
+        icon: Globe,
+        rows: executionRows,
+      },
+    },
+  ];
+
+  const traceItems = executionTimeline.filter(
+    (item): item is Extract<AgentTimelineItem, { kind: "trace" }> => item.kind === "trace"
+  );
+
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(traceItems.map((item) => [item.id, item.id !== "trace-selection"]))
+  );
+
+  const toggleSection = (key: string) => {
+    setOpenSections((previous) => ({ ...previous, [key]: !previous[key] }));
+  };
+
+  return (
+    <section className="chat-row">
+      <div className="space-y-1.5">
+        {executionTimeline.map((item, index) => (
+          <div key={item.id} className={cn("relative pl-8", item.kind === "note" && "py-0.5")}>
+            {index < executionTimeline.length - 1 && (
+              <span
+                className={cn(
+                  "absolute left-[10px] w-px bg-white/[0.14]",
+                  item.kind === "trace" ? "bottom-0 top-8" : "bottom-0 top-0"
+                )}
+              />
+            )}
+
+            {item.kind === "trace" ? (
+              <>
+                <span className="absolute left-0 top-2.5 inline-flex h-5.5 w-5.5 items-center justify-center text-white/78">
+                  <item.data.icon className="h-3.5 w-3.5" />
+                </span>
+                <TraceSection
+                  data={item.data}
+                  isOpen={openSections[item.id] ?? true}
+                  onToggle={() => toggleSection(item.id)}
+                />
+              </>
+            ) : (
+              <p className="py-2 text-[12.5px] leading-relaxed text-white/66">{item.message}</p>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function ChatComposer() {
+  const [isFocused, setIsFocused] = useState(false);
+  const [value, setValue] = useState("");
+  const composerRef = useRef<HTMLDivElement>(null);
+  const maxTextareaHeight = 180;
+
+  useGSAP(
+    () => {
+      if (!composerRef.current) return;
+
+      gsap.to(composerRef.current, {
+        borderColor: isFocused ? "rgba(255,255,255,0.2)" : "rgba(255,255,255,0.12)",
+        backgroundColor: isFocused ? "rgba(28,28,28,0.96)" : "rgba(22,22,22,0.92)",
+        duration: 0.28,
+        ease: "power2.out",
+      });
+    },
+    { dependencies: [isFocused], scope: composerRef }
+  );
+
+  return (
+    <div ref={composerRef} className="rounded-2xl border border-white/10 bg-[#171717]/90 px-4 py-3 backdrop-blur-xl">
+      <textarea
+        rows={1}
+        value={value}
+        onChange={(event) => {
+          setValue(event.target.value);
+          event.target.style.height = "auto";
+          const nextHeight = Math.min(event.target.scrollHeight, maxTextareaHeight);
+          event.target.style.height = `${nextHeight}px`;
+          event.target.style.overflowY =
+            event.target.scrollHeight > maxTextareaHeight ? "auto" : "hidden";
+        }}
+        onFocus={() => setIsFocused(true)}
+        onBlur={() => setIsFocused(false)}
+        placeholder="Message Kora AI"
+        className="min-h-[26px] max-h-[180px] w-full resize-none bg-transparent text-[15px] leading-relaxed text-white placeholder:text-white/50 focus:outline-none [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+      />
+
+      <div className="mt-2 flex items-center justify-between">
+        <button
+          type="button"
+          className="buttery-bounce inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/65 transition-colors hover:bg-white/10 hover:text-white"
+          aria-label="Attach tool input"
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="buttery-bounce inline-flex h-8 cursor-pointer items-center rounded-full px-2.5 text-[12px] font-medium text-white/65 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            Sonnet 4.5
+          </button>
+          <button
+            type="button"
+            disabled={!value.trim()}
+            className={cn(
+              "buttery-bounce inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-all",
+              value.trim()
+                ? "bg-white text-black shadow-[0_6px_18px_rgba(255,255,255,0.28)]"
+                : "cursor-not-allowed bg-white/10 text-white/35"
+            )}
+            aria-label="Send message"
+          >
+            <ArrowUp className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
-      
+    </div>
+  );
+}
+
+function FeedbackRow() {
+  return (
+    <div className="chat-row mt-3 flex items-center gap-1">
+      {[
+        { id: "copy", icon: Copy, label: "Copy" },
+        { id: "up", icon: ThumbsUp, label: "Like" },
+        { id: "down", icon: ThumbsDown, label: "Dislike" },
+        { id: "retry", icon: RotateCcw, label: "Regenerate" },
+      ].map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          className="buttery-bounce inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/40 transition-colors hover:bg-white/[0.08] hover:text-white/80"
+          aria-label={item.label}
+        >
+          <item.icon className="h-3.5 w-3.5" />
+        </button>
+      ))}
     </div>
   );
 }
@@ -325,51 +775,79 @@ function CommandBar() {
 export default function DashboardPage() {
   const containerRef = useRef<HTMLDivElement>(null);
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(false);
-  const [statusPhraseIndex] = useState(() => getNextStatusPhraseIndex(statusPhrases.length));
 
   useGSAP(
     () => {
-      const tl = gsap.timeline();
+      const timeline = gsap.timeline();
 
-      tl.fromTo(
-        ".hero-text",
-        { opacity: 0, y: 30, filter: "blur(10px)" },
-        { opacity: 1, y: 0, filter: "blur(0px)", duration: 1, ease: "power4.out", stagger: 0.15 }
+      timeline.fromTo(
+        ".chat-row",
+        { opacity: 0, y: 16, filter: "blur(6px)" },
+        { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.52, stagger: 0.08, ease: "power3.out" }
       );
 
-      tl.fromTo(
-        ".status-phrase",
-        { opacity: 0, y: 18, filter: "blur(8px)" },
-        { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.9, ease: "power3.out" },
-        "-=0.55"
+      timeline.fromTo(
+        ".composer-shell",
+        { opacity: 0, y: 18, scale: 0.98 },
+        { opacity: 1, y: 0, scale: 1, duration: 0.45, ease: "power3.out" },
+        "-=0.2"
       );
 
-      tl.fromTo(
-        ".command-bar",
-        { opacity: 0, scale: 0.95, y: 10 },
-        { opacity: 1, scale: 1, y: 0, duration: 0.8, ease: "back.out(1.7)" },
-        "-=0.6"
-      );
+      const onPointerDown = (event: PointerEvent) => {
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 
+        const target = event.target as HTMLElement | null;
+        if (!target) return;
+
+        const button = target.closest(".buttery-bounce") as HTMLElement | null;
+        if (!button) return;
+
+        gsap.fromTo(
+          button,
+          { scale: 1, y: 0 },
+          {
+            scale: 0.945,
+            y: 1,
+            duration: 0.14,
+            ease: "power1.out",
+            yoyo: true,
+            repeat: 1,
+            overwrite: "auto",
+          }
+        );
+      };
+
+      document.addEventListener("pointerdown", onPointerDown, { passive: true });
+      return () => document.removeEventListener("pointerdown", onPointerDown);
     },
     { scope: containerRef }
   );
 
   return (
-    <div ref={containerRef} className="relative flex h-screen w-full bg-black overflow-hidden">
+    <div ref={containerRef} className="relative flex h-screen w-full overflow-hidden bg-[#0a0a0a]">
       <DashboardSidebar isExpanded={isSidebarExpanded} setIsExpanded={setIsSidebarExpanded} />
 
-      <main className="flex-1 h-full overflow-y-auto relative">
-        <div className="flex h-full w-full flex-col items-center justify-center px-6">
-          <h1 className="hero-text mb-4 text-center text-[40px] font-medium leading-[1.1] tracking-[-0.04em] text-white sm:text-[56px] lg:text-[64px]">
-            Good afternoon, <span className="font-serif-display text-white/90">Hemanth</span>
-          </h1>
-          <p className="status-phrase mb-12 max-w-xl text-center text-[18px] leading-[1.5] text-white/60 sm:text-[19px]">
-            {statusPhrases[statusPhraseIndex]}
-          </p>
+      <main className="relative flex-1 overflow-hidden bg-[radial-gradient(circle_at_top,rgba(255,255,255,0.06),rgba(0,0,0,0)_42%)]">
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center px-4 py-5 sm:px-6">
+          <span className="text-[17px] font-semibold uppercase tracking-[0.12em] text-white/80">Kora AI</span>
+        </div>
 
-          <div className="command-bar w-full">
-              <CommandBar />
+        <div className="flex h-full flex-col px-2 pb-4 pt-14 sm:px-4 sm:pt-16 lg:px-6">
+          <section className="flex-1 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+            <div className={cn("mx-auto w-full px-2 pb-10 pt-8 sm:px-4", chatWidthClass)}>
+              <div className="space-y-5">
+                <ChatMessageItem message={chatMessages[0]} />
+                <ChatMessageItem message={chatMessages[1]} />
+                <ToolExecutionPanel />
+                <ChatMessageItem message={chatMessages[2]} />
+              </div>
+
+              <FeedbackRow />
+            </div>
+          </section>
+
+          <div className={cn("composer-shell mx-auto w-full px-2 sm:px-4", chatWidthClass)}>
+            <ChatComposer />
           </div>
         </div>
       </main>

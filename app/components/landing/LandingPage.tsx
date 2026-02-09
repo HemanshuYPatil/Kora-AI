@@ -596,6 +596,8 @@ export default function LandingPage() {
   const [canScrollPrev, setCanScrollPrev] = useState(false);
   const [canScrollNext, setCanScrollNext] = useState(true);
   const [hasSession, setHasSession] = useState(false);
+  const [isPrimaryAuthOpen, setIsPrimaryAuthOpen] = useState(false);
+  const [isPrimaryCtaLoading, setIsPrimaryCtaLoading] = useState(false);
 
   const updateCarouselNavState = useCallback(() => {
     const viewport = carouselViewportRef.current;
@@ -672,6 +674,43 @@ export default function LandingPage() {
       isCancelled = true;
     };
   }, []);
+
+  const handlePrimaryCtaClick = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>) => {
+      event.preventDefault();
+
+      if (isPrimaryCtaLoading) {
+        return;
+      }
+
+      const checkSession = async () => {
+        setIsPrimaryCtaLoading(true);
+
+        try {
+          const response = await fetch("/api/auth/session", { cache: "no-store" });
+          const payload = response.ok ? ((await response.json()) as { user?: unknown } | null) : null;
+          const sessionExists = Boolean(payload?.user);
+
+          setHasSession(sessionExists);
+
+          if (sessionExists) {
+            window.location.assign("/dashboard");
+            return;
+          }
+
+          setIsPrimaryAuthOpen(true);
+        } catch {
+          setHasSession(false);
+          setIsPrimaryAuthOpen(true);
+        } finally {
+          setIsPrimaryCtaLoading(false);
+        }
+      };
+
+      void checkSession();
+    },
+    [isPrimaryCtaLoading]
+  );
 
   useGSAP(
     () => {
@@ -888,7 +927,7 @@ export default function LandingPage() {
 
             <div className="hidden lg:block">
               {hasSession ? (
-                <PillButton label="Dashboard" href="/dashboard" ghost />
+                <PillButton label="Get started" href="/dashboard" ghost />
               ) : (
                 <AuthModal
                   trigger={<PillActionButton label="Get started" ghost />}
@@ -921,7 +960,16 @@ export default function LandingPage() {
 
               <div className="hero-animate mt-10 flex flex-wrap items-center justify-center gap-2">
                 <AuthModal
-                  trigger={<PillActionButton label="Generate Server" />}
+                  open={isPrimaryAuthOpen}
+                  onOpenChange={setIsPrimaryAuthOpen}
+                  callbackUrl="/dashboard"
+                  trigger={
+                    <PillActionButton
+                      label="Let's Go"
+                      onClick={handlePrimaryCtaClick}
+                      disabled={isPrimaryCtaLoading}
+                    />
+                  }
                 />
                 <HowItWorksModal
                   trigger={<PillActionButton label="How it works" ghost />}

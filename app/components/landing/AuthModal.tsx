@@ -10,6 +10,9 @@ import { signIn } from "next-auth/react";
 
 interface AuthModalProps {
   trigger: React.ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  callbackUrl?: string;
 }
 
 type AuthMode = "login" | "signup";
@@ -25,8 +28,20 @@ function isValidEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
-export function AuthModal({ trigger }: AuthModalProps) {
-  const [open, setOpen] = useState(false);
+export function AuthModal({
+  trigger,
+  open: controlledOpen,
+  onOpenChange,
+  callbackUrl = "/",
+}: AuthModalProps) {
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (nextOpen: boolean) => {
+    if (controlledOpen === undefined) {
+      setInternalOpen(nextOpen);
+    }
+    onOpenChange?.(nextOpen);
+  };
   const [mode, setMode] = useState<AuthMode>("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -140,7 +155,7 @@ export function AuthModal({ trigger }: AuthModalProps) {
       const result = await signIn("credentials", {
         email: normalizedEmail,
         password,
-        callbackUrl: "/",
+        callbackUrl,
         redirect: false,
       });
 
@@ -151,7 +166,7 @@ export function AuthModal({ trigger }: AuthModalProps) {
         return;
       }
 
-      window.location.assign(result.url || "/");
+      window.location.assign(result.url || callbackUrl);
     } catch (error) {
       console.error("Credentials authentication failed.", error);
       setErrorMessage("Authentication failed. Please try again.");
@@ -176,7 +191,7 @@ export function AuthModal({ trigger }: AuthModalProps) {
 
     try {
       await captureAuthIntent(email.trim().toLowerCase());
-      await signIn("github", { callbackUrl: "/" });
+      await signIn("github", { callbackUrl });
     } catch (error) {
       console.error("GitHub authentication failed.", error);
       setErrorMessage("GitHub authentication failed. Please try again.");
