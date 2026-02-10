@@ -32,6 +32,9 @@ import {
   CircleCheckBig,
   Globe,
   Loader2,
+  X,
+  Link2,
+  Clock3,
   type LucideIcon,
 } from "lucide-react";
 import hljs from "highlight.js/lib/core";
@@ -54,10 +57,20 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { AnimatedShinyText } from "@/components/ui/animated-shiny-text";
+import { ConvexReactClient } from "convex/react";
+import { makeFunctionReference } from "convex/server";
+import {
+  API_SERVICES_STORAGE_KEY,
+  API_PROVIDER_CATALOG,
+  readApiServicesStorage,
+  type ApiProviderId,
+  type ApiServicesStoragePayload,
+} from "@/lib/api-services";
 
 type ThreadRecord = {
   id: string;
@@ -95,6 +108,52 @@ type HeroCopy = {
   subtitle: string;
 };
 
+type ComposerModelGroup = {
+  providerId: ApiProviderId;
+  providerLabel: string;
+  models: string[];
+};
+
+const MAX_THREAD_TITLE_LENGTH = 70;
+const PINNED_THREAD_STORAGE_KEY = "kora.chat.pinned-thread-ids";
+const SHARE_EXPIRATION_OPTIONS = [
+  { value: "1d", label: "1 day" },
+  { value: "3d", label: "3 days" },
+  { value: "7d", label: "7 days" },
+  { value: "30d", label: "1 month" },
+  { value: "never", label: "Never" },
+] as const;
+
+type ShareExpirationOption = (typeof SHARE_EXPIRATION_OPTIONS)[number]["value"];
+type FeedbackType = "bug" | "feature_request" | "ux" | "performance" | "integration" | "general";
+type ImprovementArea = "onboarding" | "tool_generation" | "deployment" | "agent_sync" | "dashboard" | "other";
+type FeedbackPriority = "low" | "medium" | "high";
+
+const FEEDBACK_SCORE_OPTIONS = [1, 2, 3, 4, 5] as const;
+const MAX_FEEDBACK_MESSAGE_LENGTH = 2000;
+const MAX_FEATURE_REQUEST_LENGTH = 140;
+const feedbackTypeOptions: Array<{ value: FeedbackType; label: string }> = [
+  { value: "feature_request", label: "Feature" },
+  { value: "bug", label: "Bug" },
+  { value: "ux", label: "UX" },
+  { value: "performance", label: "Performance" },
+  { value: "integration", label: "Integration" },
+  { value: "general", label: "General" },
+];
+const feedbackAreaOptions: Array<{ value: ImprovementArea; label: string }> = [
+  { value: "onboarding", label: "Onboarding" },
+  { value: "tool_generation", label: "Tool gen" },
+  { value: "deployment", label: "Deploy" },
+  { value: "agent_sync", label: "Agent sync" },
+  { value: "dashboard", label: "Dashboard" },
+  { value: "other", label: "Other" },
+];
+
+const submitFeedbackMutationRef = makeFunctionReference<"mutation">("feedback:submitFeedback");
+const convexClient = process.env.NEXT_PUBLIC_CONVEX_URL
+  ? new ConvexReactClient(process.env.NEXT_PUBLIC_CONVEX_URL)
+  : null;
+
 function formatRelativeTime(timestamp: number) {
   const seconds = Math.floor((Date.now() - timestamp) / 1000);
   if (seconds < 15) return "Now";
@@ -119,6 +178,75 @@ function encodeChatIdHash(threadId: string) {
     binary += String.fromCharCode(byte);
   });
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function normalizeThreadTitleInput(input: string) {
+  const compact = input.replace(/\s+/g, " ").trim();
+  if (!compact) {
+    return "";
+  }
+  return compact.length > MAX_THREAD_TITLE_LENGTH
+    ? `${compact.slice(0, Math.max(MAX_THREAD_TITLE_LENGTH - 3, 1))}...`
+    : compact;
+}
+
+function formatShareExpiryDate(value: number | null) {
+  if (value === null) {
+    return "Never";
+  }
+  return new Date(value).toLocaleString();
+}
+
+function readPinnedThreadIdsFromStorage() {
+  if (typeof window === "undefined") {
+    return [] as string[];
+  }
+
+  try {
+    const raw = window.localStorage.getItem(PINNED_THREAD_STORAGE_KEY);
+    if (!raw) {
+      return [] as string[];
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [] as string[];
+    }
+    const onlyStrings = parsed.filter((value): value is string => typeof value === "string" && value.trim().length > 0);
+    return Array.from(new Set(onlyStrings));
+  } catch {
+    return [] as string[];
+  }
+}
+
+function writePinnedThreadIdsToStorage(ids: string[]) {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    window.localStorage.setItem(PINNED_THREAD_STORAGE_KEY, JSON.stringify(ids));
+  } catch {
+    // Ignore storage write errors to avoid blocking chat actions.
+  }
+}
+
+function buildComposerModelGroupsFromPayload(payload: ApiServicesStoragePayload | null): ComposerModelGroup[] {
+  if (!payload?.providers) {
+    return [];
+  }
+
+  return API_PROVIDER_CATALOG.flatMap((provider) => {
+    const providerConfig = payload.providers?.[provider.id];
+    if (!providerConfig?.apiKeySha256?.trim()) {
+      return [];
+    }
+    return [
+      {
+        providerId: provider.id,
+        providerLabel: provider.label,
+        models: [...provider.models],
+      },
+    ];
+  });
 }
 
 const heroCopyOptions: HeroCopy[] = [
@@ -722,15 +850,15 @@ const chatWidthClass = "max-w-[780px]";
 const composerWidthClass = "max-w-[790px]";
 const expandedSidebarWidth = 292;
 const collapsedSidebarWidth = 62;
-const SIDEBAR_REFRESH_INTERVAL_MS = 5_000;
+const THREADS_CACHE_TTL_MS = 120_000;
+const MESSAGES_CACHE_TTL_MS = 120_000;
+const FOCUS_REFRESH_THROTTLE_MS = 45_000;
 const settingsSections = [
   { id: "general", label: "General" },
   { id: "account", label: "Account" },
-  { id: "privacy", label: "Privacy" },
-  { id: "billing", label: "Billing" },
-  { id: "capabilities", label: "Capabilities" },
-  { id: "connectors", label: "Connectors" },
-  { id: "claude-code", label: "Claude Code" },
+  { id: "api-services", label: "API Services" },
+  { id: "connectors", label: "Integrations" },
+  { id: "claude-code", label: "Kora CLI Studio" },
 ] as const;
 const settingsWorkFunctions = [
   "Engineering",
@@ -747,7 +875,70 @@ type SettingsSectionId = (typeof settingsSections)[number]["id"];
 type LoadThreadsOptions = {
   preferredThreadId?: string | null;
   silent?: boolean;
+  force?: boolean;
 };
+
+type LoadMessagesOptions = {
+  force?: boolean;
+};
+
+type ThreadsResponsePayload = {
+  error?: string;
+  threads?: ThreadRecord[];
+};
+
+type MessagesResponsePayload = {
+  error?: string;
+  messages?: Array<{
+    id: string;
+    role: "user" | "assistant" | "system";
+    content: string;
+    createdAt: number;
+  }>;
+};
+
+type ThreadsCacheState = {
+  data: ThreadRecord[];
+  fetchedAt: number;
+  etag: string | null;
+};
+
+type MessagesCacheState = {
+  data: MessageRecord[];
+  fetchedAt: number;
+  etag: string | null;
+};
+
+type ThreadsFetchResponse = {
+  response: Response;
+  payload: ThreadsResponsePayload | null;
+  usedEtag: string | null;
+};
+
+type ChatWorkspaceSharedStore = {
+  threadsCache: ThreadsCacheState | null;
+  messagesCache: Map<string, MessagesCacheState>;
+  lastThreadsRefreshAt: number;
+  threadsFetchPromise: Promise<ThreadsFetchResponse> | null;
+};
+
+declare global {
+  var __koraChatWorkspaceStore: ChatWorkspaceSharedStore | undefined;
+}
+
+function getChatWorkspaceSharedStore(): ChatWorkspaceSharedStore {
+  if (!globalThis.__koraChatWorkspaceStore) {
+    globalThis.__koraChatWorkspaceStore = {
+      threadsCache: null,
+      messagesCache: new Map<string, MessagesCacheState>(),
+      lastThreadsRefreshAt: 0,
+      threadsFetchPromise: null,
+    };
+  }
+  return globalThis.__koraChatWorkspaceStore;
+}
+
+const sharedChatStore = getChatWorkspaceSharedStore();
 
 type TraceRow = {
   id: string;
@@ -940,6 +1131,12 @@ function DashboardSidebar({
   onSelectConversation,
   onNewChat,
   isSettingsView,
+  pendingConversationIds,
+  onTogglePinConversation,
+  onRenameConversation,
+  onShareConversation,
+  onDeleteConversation,
+  onOpenFeedback,
 }: {
   isExpanded: boolean;
   setIsExpanded: (val: boolean) => void;
@@ -948,6 +1145,12 @@ function DashboardSidebar({
   onSelectConversation: (id: string) => void;
   onNewChat: () => void;
   isSettingsView: boolean;
+  pendingConversationIds: Set<string>;
+  onTogglePinConversation: (id: string) => void;
+  onRenameConversation: (id: string, title: string) => void;
+  onShareConversation: (id: string, title: string) => void;
+  onDeleteConversation: (id: string, title: string) => void;
+  onOpenFeedback: () => void;
 }) {
   const sidebarRef = useRef<HTMLDivElement>(null);
   const hasRecentConversations = conversations.length > 0;
@@ -1055,70 +1258,89 @@ function DashboardSidebar({
             )}
           >
             <h3 className="mb-2 px-3 text-[13px] font-semibold text-white/58">Recents</h3>
-            {conversations.map((chat) => (
-              <div
-                key={chat.id}
-                className={cn(
-                  "sidebar-anim group flex min-h-11 w-full items-center rounded-xl text-[15px] transition-colors hover:bg-white/6 hover:text-white",
-                  chat.active ? "bg-white/[0.08] text-white" : "text-white/60"
-                )}
-              >
-                <button
-                  type="button"
-                  onClick={() => onSelectConversation(chat.id)}
-                  className="buttery-bounce min-w-0 flex-1 cursor-pointer px-3 py-2.5 text-left"
-                >
-                  <span className="block truncate pr-2 leading-[1.35]">{chat.title}</span>
-                </button>
-
-                <div className="flex items-center gap-1 pr-1.5">
-                  {chat.pinned && (
-                    <Pin
-                      size={14}
-                      className="sidebar-icon shrink-0 text-white/20 transition-colors group-hover:text-white/40"
-                      fill="currentColor"
-                    />
+            {conversations.map((chat) => {
+              const isActionPending = pendingConversationIds.has(chat.id);
+              return (
+                <div
+                  key={chat.id}
+                  className={cn(
+                    "sidebar-anim group flex min-h-11 w-full items-center rounded-xl text-[15px] transition-colors hover:bg-white/6 hover:text-white",
+                    chat.active ? "bg-white/[0.08] text-white" : "text-white/60"
                   )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectConversation(chat.id)}
+                    className="buttery-bounce min-w-0 flex-1 cursor-pointer px-3 py-2.5 text-left"
+                  >
+                    <span className="block truncate pr-2 leading-[1.35]">{chat.title}</span>
+                  </button>
 
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <button
-                        type="button"
-                        aria-label={`Actions for ${chat.title}`}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-md text-white/45 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-white/[0.06] hover:text-white/85 group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:bg-white/[0.08] data-[state=open]:text-white/90 data-[state=open]:opacity-100"
+                  <div className="flex items-center gap-1 pr-1.5">
+                    {chat.pinned && (
+                      <Pin
+                        size={14}
+                        className="sidebar-icon shrink-0 text-white/20 transition-colors group-hover:text-white/40"
+                        fill="currentColor"
+                      />
+                    )}
+
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label={`Actions for ${chat.title}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-white/45 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-white/[0.06] hover:text-white/85 group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:bg-white/[0.08] data-[state=open]:text-white/90 data-[state=open]:opacity-100"
+                        >
+                          <MoreHorizontal className="sidebar-icon h-4 w-4" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent
+                        align="end"
+                        side="bottom"
+                        sideOffset={6}
+                        collisionPadding={10}
+                        className="w-56 rounded-2xl border border-white/12 bg-[#171717]/95 p-1.5 text-white shadow-[0_18px_46px_rgba(0,0,0,0.5)] backdrop-blur-xl data-[state=open]:animate-none data-[state=closed]:animate-none"
                       >
-                        <MoreHorizontal className="sidebar-icon h-4 w-4" />
-                      </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent
-                      align="end"
-                      side="bottom"
-                      sideOffset={6}
-                      collisionPadding={10}
-                      className="w-56 rounded-2xl border border-white/12 bg-[#171717]/95 p-1.5 text-white shadow-[0_18px_46px_rgba(0,0,0,0.5)] backdrop-blur-xl data-[state=open]:animate-none data-[state=closed]:animate-none"
-                    >
-                      <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white">
-                        <Pin className="mr-2 h-4 w-4 text-white" />
-                        <span>{chat.pinned ? "Unpin chat" : "Pin chat"}</span>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white">
-                        <Pencil className="mr-2 h-4 w-4 text-white" />
-                        <span>Rename</span>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white">
-                        <Share2 className="mr-2 h-4 w-4 text-white" />
-                        <span>Share</span>
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator className="my-1 bg-white/10" />
-                      <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[13px] text-red-400 focus:border-red-500/20 focus:bg-red-500/10 focus:text-red-300">
-                        <Trash2 className="mr-2 h-4 w-4 text-white" />
-                        <span>Delete</span>
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                        <DropdownMenuItem
+                          disabled={isActionPending}
+                          onSelect={() => onTogglePinConversation(chat.id)}
+                          className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white"
+                        >
+                          <Pin className="mr-2 h-4 w-4 text-white" />
+                          <span>{chat.pinned ? "Unpin chat" : "Pin chat"}</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          disabled={isActionPending}
+                          onSelect={() => onRenameConversation(chat.id, chat.title)}
+                          className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white"
+                        >
+                          <Pencil className="mr-2 h-4 w-4 text-white" />
+                          <span>Rename</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          disabled={isActionPending}
+                          onSelect={() => onShareConversation(chat.id, chat.title)}
+                          className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white"
+                        >
+                          <Share2 className="mr-2 h-4 w-4 text-white" />
+                          <span>Share</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator className="my-1 bg-white/10" />
+                        <DropdownMenuItem
+                          disabled={isActionPending}
+                          onSelect={() => onDeleteConversation(chat.id, chat.title)}
+                          className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[13px] text-red-400 focus:border-red-500/20 focus:bg-red-500/10 focus:text-red-300"
+                        >
+                          <Trash2 className="mr-2 h-4 w-4 text-white" />
+                          <span>Delete</span>
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -1176,7 +1398,10 @@ function DashboardSidebar({
                 <span>Settings</span>
               </Link>
             </DropdownMenuItem>
-            <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white">
+            <DropdownMenuItem
+              onSelect={onOpenFeedback}
+              className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white"
+            >
               <MessageSquareText className="mr-2 h-4 w-4 text-white/70" />
               <span>Feedback</span>
             </DropdownMenuItem>
@@ -1467,9 +1692,7 @@ function SettingsWorkspacePanel({
   const sectionRefs = useRef<Record<SettingsSectionId, HTMLDivElement | null>>({
     general: null,
     account: null,
-    privacy: null,
-    billing: null,
-    capabilities: null,
+    "api-services": null,
     connectors: null,
     "claude-code": null,
   });
@@ -1707,38 +1930,29 @@ function SettingsWorkspacePanel({
             </p>
           </div>
 
-          <div ref={setSectionRef("privacy")} data-section="privacy" className={sectionCardClass}>
-            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Privacy</h2>
+          <div ref={setSectionRef("api-services")} data-section="api-services" className={sectionCardClass}>
+            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">API Services</h2>
             <p className="mt-2 text-[14px] leading-relaxed text-white/58">
-              Control data visibility and retention preferences for your workspace.
-            </p>
-          </div>
-
-          <div ref={setSectionRef("billing")} data-section="billing" className={sectionCardClass}>
-            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Billing</h2>
-            <p className="mt-2 text-[14px] leading-relaxed text-white/58">
-              Subscription details, payment methods, and invoice history.
-            </p>
-          </div>
-
-          <div ref={setSectionRef("capabilities")} data-section="capabilities" className={sectionCardClass}>
-            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Capabilities</h2>
-            <p className="mt-2 text-[14px] leading-relaxed text-white/58">
-              Enable or disable advanced workspace capabilities.
+              Configure personal OpenAI, Claude, and Gemini API credentials. Model choice appears in the chat composer.
             </p>
           </div>
 
           <div ref={setSectionRef("connectors")} data-section="connectors" className={sectionCardClass}>
-            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Connectors</h2>
+            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Integrations</h2>
             <p className="mt-2 text-[14px] leading-relaxed text-white/58">
               Integrations and external services connected to your workspace.
             </p>
           </div>
 
           <div ref={setSectionRef("claude-code")} data-section="claude-code" className={sectionCardClass}>
-            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Claude Code</h2>
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Kora CLI Studio</h2>
+              <span className="rounded-full border border-white/16 bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-white/70">
+                Coming soon
+              </span>
+            </div>
             <p className="mt-2 text-[14px] leading-relaxed text-white/58">
-              Configure coding preferences and code-assistant behavior.
+              CLI workflows and terminal-native controls are not available yet.
             </p>
           </div>
         </div>
@@ -1900,12 +2114,18 @@ function ChatComposer({
   value,
   onChange,
   onSend,
+  modelGroups,
+  selectedModel,
+  onSelectModel,
   isSending,
   isHero,
 }: {
   value: string;
   onChange: (value: string) => void;
   onSend: () => void;
+  modelGroups: ComposerModelGroup[];
+  selectedModel: string | null;
+  onSelectModel: (modelId: string) => void;
   isSending: boolean;
   isHero: boolean;
 }) {
@@ -1913,6 +2133,18 @@ function ChatComposer({
   const composerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const maxTextareaHeight = 152;
+  const hasModelGroups = modelGroups.length > 0;
+  const selectedModelLabel = useMemo(() => {
+    if (!selectedModel) {
+      return null;
+    }
+    for (const group of modelGroups) {
+      if (group.models.includes(selectedModel)) {
+        return `${group.providerLabel} · ${selectedModel}`;
+      }
+    }
+    return null;
+  }, [modelGroups, selectedModel]);
 
   useEffect(() => {
     if (!textareaRef.current) return;
@@ -1977,12 +2209,57 @@ function ChatComposer({
         </button>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            className="buttery-bounce inline-flex h-8 cursor-pointer items-center rounded-full px-3 text-[12px] font-medium text-white/62 transition-colors hover:bg-white/10 hover:text-white"
-          >
-            OpenRouter
-          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                disabled={!hasModelGroups}
+                className={cn(
+                  "buttery-bounce inline-flex h-8 items-center gap-1.5 rounded-full border border-white/10 px-3 text-[12px] font-medium transition-colors",
+                  hasModelGroups
+                    ? "cursor-pointer text-white/72 hover:bg-white/10 hover:text-white"
+                    : "cursor-not-allowed text-white/38"
+                )}
+                aria-label="Choose model"
+              >
+                <span className="max-w-[220px] truncate">
+                  {selectedModelLabel ?? (hasModelGroups ? "Select model" : "Add API key in settings")}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 text-white/55" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              side="top"
+              sideOffset={8}
+              className="max-h-80 w-[320px] overflow-y-auto rounded-xl border border-white/12 bg-[#171717]/95 p-1.5 text-white shadow-[0_18px_46px_rgba(0,0,0,0.5)] backdrop-blur-xl"
+            >
+              {!hasModelGroups ? (
+                <p className="px-2.5 py-2 text-[12px] text-white/60">No provider configured in API Services.</p>
+              ) : (
+                modelGroups.map((group, index) => (
+                  <div key={group.providerId}>
+                    {index > 0 ? <DropdownMenuSeparator className="my-1 bg-white/10" /> : null}
+                    <DropdownMenuLabel className="px-2.5 py-1.5 text-[11px] uppercase tracking-[0.08em] text-white/45">
+                      {group.providerLabel}
+                    </DropdownMenuLabel>
+                    {group.models.map((modelId) => (
+                      <DropdownMenuItem
+                        key={`${group.providerId}-${modelId}`}
+                        onSelect={() => onSelectModel(modelId)}
+                        className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[12px] text-white/82 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white"
+                      >
+                        <span className="mr-1.5 inline-flex h-3.5 w-3.5 items-center justify-center">
+                          {selectedModel === modelId ? <Check className="h-3.5 w-3.5 text-white" /> : null}
+                        </span>
+                        <span className="truncate">{modelId}</span>
+                      </DropdownMenuItem>
+                    ))}
+                  </div>
+                ))
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
           <button
             type="button"
             onClick={onSend}
@@ -2012,6 +2289,11 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   const threadsRequestRef = useRef(0);
   const messagesRequestRef = useRef(0);
   const isStreamingRef = useRef(false);
+  const hasLoadedThreadsRef = useRef(false);
+  const pendingConversationIdsRef = useRef<Set<string>>(new Set());
+  const threadsCacheRef = useRef<ThreadsCacheState | null>(sharedChatStore.threadsCache);
+  const messagesCacheRef = useRef<Map<string, MessagesCacheState>>(sharedChatStore.messagesCache);
+  const lastThreadsRefreshAtRef = useRef(sharedChatStore.lastThreadsRefreshAt);
 
   const [isSidebarExpanded, setIsSidebarExpanded] = useState(true);
   const [activeView, setActiveView] = useState<WorkspaceView>("chat");
@@ -2025,14 +2307,42 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [heroCopy, setHeroCopy] = useState<HeroCopy>(() => pickRandomHeroCopy());
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [pinnedThreadIds, setPinnedThreadIds] = useState<string[]>([]);
+  const [pendingConversationIds, setPendingConversationIds] = useState<string[]>([]);
+  const [renameDialogState, setRenameDialogState] = useState<{ threadId: string; currentTitle: string } | null>(
+    null
+  );
+  const [renameDraftTitle, setRenameDraftTitle] = useState("");
+  const [renameDialogError, setRenameDialogError] = useState<string | null>(null);
+  const [isRenamingConversation, setIsRenamingConversation] = useState(false);
+  const [shareDialogState, setShareDialogState] = useState<{ threadId: string; title: string } | null>(null);
+  const [shareExpirationOption, setShareExpirationOption] = useState<ShareExpirationOption>("7d");
+  const [shareDialogError, setShareDialogError] = useState<string | null>(null);
+  const [isCreatingShareLink, setIsCreatingShareLink] = useState(false);
+  const [generatedShareLink, setGeneratedShareLink] = useState<string | null>(null);
+  const [generatedShareExpiresAt, setGeneratedShareExpiresAt] = useState<number | null>(null);
+  const [isShareLinkCopied, setIsShareLinkCopied] = useState(false);
+  const [isFeedbackDialogOpen, setIsFeedbackDialogOpen] = useState(false);
+  const [feedbackType, setFeedbackType] = useState<FeedbackType>("feature_request");
+  const [feedbackArea, setFeedbackArea] = useState<ImprovementArea>("tool_generation");
+  const [feedbackRating, setFeedbackRating] = useState(4);
+  const [feedbackImpactScore, setFeedbackImpactScore] = useState(3);
+  const [feedbackUrgencyScore, setFeedbackUrgencyScore] = useState(3);
+  const [feedbackRequestedFeature, setFeedbackRequestedFeature] = useState("");
+  const [feedbackMessage, setFeedbackMessage] = useState("");
+  const [feedbackDialogError, setFeedbackDialogError] = useState<string | null>(null);
+  const [feedbackDialogSuccessPriority, setFeedbackDialogSuccessPriority] = useState<FeedbackPriority | null>(null);
+  const [isSubmittingFeedback, setIsSubmittingFeedback] = useState(false);
+  const [composerModelGroups, setComposerModelGroups] = useState<ComposerModelGroup[]>([]);
+  const [selectedComposerModel, setSelectedComposerModel] = useState<string | null>(null);
   const isSettingsView = activeView === "settings";
-  const hasResolvedThreadForRoute = isNewRoute || (!isLoadingThreads && Boolean(activeThreadId));
-  const isFreshChat = hasResolvedThreadForRoute && messages.length === 0 && !isLoadingMessages && !isSending;
+  const isFreshChat = isNewRoute && activeThreadId === null && !isLoadingMessages && !isSending;
   const showConversationLoader =
     isLoadingMessages || (!isNewRoute && isLoadingThreads && messages.length === 0 && !isSending);
   const showExecutionTrace = process.env.NEXT_PUBLIC_CHAT_SHOW_EXECUTION_TRACE === "true";
   const shouldShowScrollToBottom =
     !isFreshChat && !showConversationLoader && messages.length > 0 && showScrollToBottom;
+  const feedbackMessageLength = feedbackMessage.trim().length;
   const activeStreamingAssistantMessage = useMemo(() => {
     if (!isSending) return null;
     for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -2070,32 +2380,236 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
     setShowScrollToBottom(false);
   }, []);
 
-  const conversations = useMemo<SidebarConversation[]>(
-    () =>
-      threads.map((thread, index) => ({
-        id: thread.id,
-        title: thread.title,
-        updatedAt: formatRelativeTime(thread.updatedAt),
-        pinned: index < 2,
-        active: thread.id === activeThreadId,
-      })),
-    [threads, activeThreadId]
+  const pendingConversationIdSet = useMemo(
+    () => new Set<string>(pendingConversationIds),
+    [pendingConversationIds]
+  );
+
+  const conversations = useMemo<SidebarConversation[]>(() => {
+    const pinnedSet = new Set<string>(pinnedThreadIds);
+    const sortedThreads = [...threads].sort((left, right) => {
+      const leftPinned = pinnedSet.has(left.id);
+      const rightPinned = pinnedSet.has(right.id);
+      if (leftPinned !== rightPinned) {
+        return leftPinned ? -1 : 1;
+      }
+      return right.updatedAt - left.updatedAt;
+    });
+
+    return sortedThreads.map((thread) => ({
+      id: thread.id,
+      title: thread.title,
+      updatedAt: formatRelativeTime(thread.updatedAt),
+      pinned: pinnedSet.has(thread.id),
+      active: thread.id === activeThreadId,
+    }));
+  }, [threads, activeThreadId, pinnedThreadIds]);
+
+  const setThreadsCache = useCallback((nextCache: ThreadsCacheState | null) => {
+    threadsCacheRef.current = nextCache;
+    sharedChatStore.threadsCache = nextCache;
+  }, []);
+
+  const setLastThreadsRefreshAt = useCallback((nextTimestamp: number) => {
+    lastThreadsRefreshAtRef.current = nextTimestamp;
+    sharedChatStore.lastThreadsRefreshAt = nextTimestamp;
+  }, []);
+
+  const clearAllChatCaches = useCallback(() => {
+    setThreadsCache(null);
+    messagesCacheRef.current.clear();
+    sharedChatStore.messagesCache.clear();
+    setLastThreadsRefreshAt(0);
+  }, [setLastThreadsRefreshAt, setThreadsCache]);
+
+  const startConversationAction = useCallback((threadId: string) => {
+    if (pendingConversationIdsRef.current.has(threadId)) {
+      return false;
+    }
+
+    const nextPendingIds = new Set(pendingConversationIdsRef.current);
+    nextPendingIds.add(threadId);
+    pendingConversationIdsRef.current = nextPendingIds;
+    setPendingConversationIds(Array.from(nextPendingIds));
+    return true;
+  }, []);
+
+  const finishConversationAction = useCallback((threadId: string) => {
+    if (!pendingConversationIdsRef.current.has(threadId)) {
+      return;
+    }
+
+    const nextPendingIds = new Set(pendingConversationIdsRef.current);
+    nextPendingIds.delete(threadId);
+    pendingConversationIdsRef.current = nextPendingIds;
+    setPendingConversationIds(Array.from(nextPendingIds));
+  }, []);
+
+  useEffect(() => {
+    setPinnedThreadIds(readPinnedThreadIdsFromStorage());
+  }, []);
+
+  const syncComposerModelGroups = useCallback(() => {
+    const payload = readApiServicesStorage();
+    const groups = buildComposerModelGroupsFromPayload(payload);
+    setComposerModelGroups(groups);
+    setSelectedComposerModel((current) => {
+      if (current && groups.some((group) => group.models.includes(current))) {
+        return current;
+      }
+      const preferredProviderId = payload?.preferredProvider;
+      if (preferredProviderId) {
+        const preferredGroup = groups.find((group) => group.providerId === preferredProviderId);
+        if (preferredGroup?.models[0]) {
+          return preferredGroup.models[0];
+        }
+      }
+      return groups[0]?.models[0] ?? null;
+    });
+  }, []);
+
+  useEffect(() => {
+    syncComposerModelGroups();
+    const handleStorageChange = (event: StorageEvent) => {
+      if (event.key && event.key !== API_SERVICES_STORAGE_KEY) {
+        return;
+      }
+      syncComposerModelGroups();
+    };
+    const handleWindowFocus = () => {
+      syncComposerModelGroups();
+    };
+    window.addEventListener("storage", handleStorageChange);
+    window.addEventListener("focus", handleWindowFocus);
+    return () => {
+      window.removeEventListener("storage", handleStorageChange);
+      window.removeEventListener("focus", handleWindowFocus);
+    };
+  }, [syncComposerModelGroups]);
+
+  useEffect(() => {
+    writePinnedThreadIdsToStorage(pinnedThreadIds);
+  }, [pinnedThreadIds]);
+
+  useEffect(() => {
+    if (threads.length === 0) {
+      return;
+    }
+    const existingIds = new Set(threads.map((thread) => thread.id));
+    setPinnedThreadIds((current) => {
+      const next = current.filter((threadId) => existingIds.has(threadId));
+      return next.length === current.length ? current : next;
+    });
+  }, [threads]);
+
+  const applyThreadsToState = useCallback(
+    (nextThreads: ThreadRecord[], preferredThreadId?: string | null) => {
+      setThreads(nextThreads);
+
+      const routeMatchedThreadId =
+        chatIDHash
+          ? (nextThreads.find((thread) => encodeChatIdHash(thread.id) === chatIDHash)?.id ?? null)
+          : null;
+
+      setActiveThreadId((current) => {
+        if (chatIDHash) {
+          return routeMatchedThreadId;
+        }
+        if (preferredThreadId && nextThreads.some((thread) => thread.id === preferredThreadId)) {
+          return preferredThreadId;
+        }
+        if (isNewRoute) {
+          return null;
+        }
+        if (current && nextThreads.some((thread) => thread.id === current)) {
+          return current;
+        }
+        return nextThreads[0]?.id ?? null;
+      });
+    },
+    [chatIDHash, isNewRoute]
   );
 
   const loadThreads = useCallback(
     async (options?: LoadThreadsOptions) => {
       const preferredThreadId = options?.preferredThreadId;
       const silent = options?.silent ?? false;
+      const force = options?.force ?? false;
       const requestId = ++threadsRequestRef.current;
+
+      const cachedThreads = threadsCacheRef.current;
+      const now = Date.now();
+      const hasFreshThreadsCache =
+        !force &&
+        cachedThreads !== null &&
+        now - cachedThreads.fetchedAt < THREADS_CACHE_TTL_MS;
+
+      if (hasFreshThreadsCache) {
+        if (requestId !== threadsRequestRef.current) {
+          return;
+        }
+        setLastThreadsRefreshAt(Date.now());
+        applyThreadsToState(cachedThreads.data, preferredThreadId);
+        if (!silent) {
+          setIsLoadingThreads(false);
+        }
+        return;
+      }
+
       if (!silent) {
         setIsLoadingThreads(true);
       }
 
       try {
-        const response = await fetch("/api/chat/threads?limit=60", { cache: "no-store" });
-        const payload = await readJsonResponse<{ error?: string; threads?: ThreadRecord[] }>(response);
+        const shouldReuseInFlightRequest = !force && sharedChatStore.threadsFetchPromise !== null;
+        const requestPromise =
+          shouldReuseInFlightRequest && sharedChatStore.threadsFetchPromise
+            ? sharedChatStore.threadsFetchPromise
+            : (async (): Promise<ThreadsFetchResponse> => {
+                const usedEtag = threadsCacheRef.current?.etag ?? null;
+                const response = await fetch("/api/chat/threads?limit=60", {
+                  cache: "no-store",
+                  headers: usedEtag ? { "If-None-Match": usedEtag } : undefined,
+                });
+                const payload =
+                  response.status === 304 ? null : await readJsonResponse<ThreadsResponsePayload>(response);
+                return { response, payload, usedEtag };
+              })();
+
+        if (!shouldReuseInFlightRequest) {
+          sharedChatStore.threadsFetchPromise = requestPromise;
+        }
+
+        let fetched: ThreadsFetchResponse;
+        try {
+          fetched = await requestPromise;
+        } finally {
+          if (sharedChatStore.threadsFetchPromise === requestPromise) {
+            sharedChatStore.threadsFetchPromise = null;
+          }
+        }
+
+        const { response, payload, usedEtag } = fetched;
+        const latestCachedThreads = threadsCacheRef.current;
+
+        if (response.status === 304 && latestCachedThreads) {
+          if (requestId !== threadsRequestRef.current) {
+            return;
+          }
+          setThreadsCache({
+            data: latestCachedThreads.data,
+            fetchedAt: Date.now(),
+            etag: latestCachedThreads.etag ?? usedEtag,
+          });
+          setLastThreadsRefreshAt(Date.now());
+          applyThreadsToState(latestCachedThreads.data, preferredThreadId);
+          return;
+        }
 
         if (!response.ok) {
+          if (response.status === 401) {
+            clearAllChatCaches();
+          }
           throw new Error(payload?.error ?? "Unable to load chats.");
         }
 
@@ -2104,34 +2618,17 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         }
 
         const nextThreads = payload?.threads ?? [];
-        setThreads(nextThreads);
-
-        const routeMatchedThreadId =
-          chatIDHash
-            ? (nextThreads.find((thread) => encodeChatIdHash(thread.id) === chatIDHash)?.id ?? null)
-            : null;
-
-        setActiveThreadId((current) => {
-          if (chatIDHash) {
-            return routeMatchedThreadId;
-          }
-          if (preferredThreadId && nextThreads.some((thread) => thread.id === preferredThreadId)) {
-            return preferredThreadId;
-          }
-          if (isNewRoute) {
-            return null;
-          }
-          if (current && nextThreads.some((thread) => thread.id === current)) {
-            return current;
-          }
-          return nextThreads[0]?.id ?? null;
+        setThreadsCache({
+          data: nextThreads,
+          fetchedAt: Date.now(),
+          etag: response.headers.get("ETag"),
         });
+        setLastThreadsRefreshAt(Date.now());
+        applyThreadsToState(nextThreads, preferredThreadId);
       } catch (error) {
         if (requestId === threadsRequestRef.current) {
           if (!silent) {
             setErrorMessage(error instanceof Error ? error.message : "Unable to load chats.");
-          } else {
-            console.warn("Background chat list refresh failed.", error);
           }
         }
       } finally {
@@ -2140,28 +2637,57 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         }
       }
     },
-    [chatIDHash, isNewRoute]
+    [applyThreadsToState, clearAllChatCaches, setLastThreadsRefreshAt, setThreadsCache]
   );
 
-  const loadMessages = useCallback(async (threadId: string) => {
+  const loadMessages = useCallback(async (threadId: string, options?: LoadMessagesOptions) => {
+    const force = options?.force ?? false;
     const requestId = ++messagesRequestRef.current;
+
+    const cachedMessages = messagesCacheRef.current.get(threadId) ?? null;
+    const now = Date.now();
+    const hasFreshMessagesCache =
+      !force &&
+      cachedMessages !== null &&
+      cachedMessages.data.length > 0 &&
+      now - cachedMessages.fetchedAt < MESSAGES_CACHE_TTL_MS;
+
+    if (hasFreshMessagesCache) {
+      if (requestId !== messagesRequestRef.current) {
+        return;
+      }
+      setMessages(cachedMessages.data);
+      setIsLoadingMessages(false);
+      return;
+    }
+
     setIsLoadingMessages(true);
 
     try {
       const response = await fetch(`/api/chat/messages?threadId=${encodeURIComponent(threadId)}`, {
         cache: "no-store",
+        headers: cachedMessages?.etag ? { "If-None-Match": cachedMessages.etag } : undefined,
       });
-      const payload = await readJsonResponse<{
-        error?: string;
-        messages?: Array<{
-          id: string;
-          role: "user" | "assistant" | "system";
-          content: string;
-          createdAt: number;
-        }>;
-      }>(response);
+
+      if (response.status === 304 && cachedMessages) {
+        if (requestId !== messagesRequestRef.current) {
+          return;
+        }
+        messagesCacheRef.current.set(threadId, {
+          data: cachedMessages.data,
+          fetchedAt: Date.now(),
+          etag: cachedMessages.etag,
+        });
+        setMessages(cachedMessages.data);
+        return;
+      }
+
+      const payload = await readJsonResponse<MessagesResponsePayload>(response);
 
       if (!response.ok) {
+        if (response.status === 401) {
+          clearAllChatCaches();
+        }
         throw new Error(payload?.error ?? "Unable to load messages.");
       }
 
@@ -2180,6 +2706,11 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
           })) ?? [];
 
       setMessages(mapped);
+      messagesCacheRef.current.set(threadId, {
+        data: mapped,
+        fetchedAt: Date.now(),
+        etag: response.headers.get("ETag"),
+      });
     } catch (error) {
       if (requestId === messagesRequestRef.current) {
         setErrorMessage(error instanceof Error ? error.message : "Unable to load messages.");
@@ -2189,35 +2720,42 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         setIsLoadingMessages(false);
       }
     }
-  }, []);
+  }, [clearAllChatCaches]);
 
   useEffect(() => {
+    if (hasLoadedThreadsRef.current) {
+      return;
+    }
+    hasLoadedThreadsRef.current = true;
+    if (threadsCacheRef.current) {
+      applyThreadsToState(threadsCacheRef.current.data);
+      setIsLoadingThreads(false);
+      setLastThreadsRefreshAt(Date.now());
+      return;
+    }
     void loadThreads();
-  }, [loadThreads]);
+  }, [applyThreadsToState, loadThreads, setLastThreadsRefreshAt]);
 
   useEffect(() => {
-    const refreshThreads = () => {
+    const refreshThreadsOnFocus = () => {
       if (document.visibilityState !== "visible") {
         return;
       }
+
+      const now = Date.now();
+      if (now - lastThreadsRefreshAtRef.current < FOCUS_REFRESH_THROTTLE_MS) {
+        return;
+      }
+
       void loadThreads({ preferredThreadId: activeThreadId, silent: true });
     };
 
-    const intervalId = window.setInterval(refreshThreads, SIDEBAR_REFRESH_INTERVAL_MS);
-    const onFocus = () => refreshThreads();
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        refreshThreads();
-      }
-    };
-
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", refreshThreadsOnFocus);
+    document.addEventListener("visibilitychange", refreshThreadsOnFocus);
 
     return () => {
-      window.clearInterval(intervalId);
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", refreshThreadsOnFocus);
+      document.removeEventListener("visibilitychange", refreshThreadsOnFocus);
     };
   }, [activeThreadId, loadThreads]);
 
@@ -2226,13 +2764,23 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       return;
     }
 
-    const hasMatch = threads.some((thread) => encodeChatIdHash(thread.id) === chatIDHash);
-    if (!hasMatch) {
+    const routeMatchedThreadId =
+      threads.find((thread) => encodeChatIdHash(thread.id) === chatIDHash)?.id ?? null;
+
+    if (!routeMatchedThreadId) {
+      const routeMatchesActiveThread =
+        activeThreadId !== null && encodeChatIdHash(activeThreadId) === chatIDHash;
+      if (routeMatchesActiveThread || isSending || isStreamingRef.current) {
+        return;
+      }
       setActiveThreadId(null);
       setMessages([]);
       router.replace("/new");
+      return;
     }
-  }, [chatIDHash, isLoadingThreads, router, threads]);
+
+    setActiveThreadId((current) => (current === routeMatchedThreadId ? current : routeMatchedThreadId));
+  }, [activeThreadId, chatIDHash, isLoadingThreads, isSending, router, threads]);
 
   useEffect(() => {
     if (!activeThreadId) {
@@ -2247,11 +2795,28 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       return;
     }
 
-    setIsLoadingMessages(true);
-    setMessages([]);
     setShowScrollToBottom(false);
+    const cachedMessages = messagesCacheRef.current.get(activeThreadId);
+    if (cachedMessages) {
+      setMessages(cachedMessages.data);
+    } else {
+      setMessages([]);
+    }
     void loadMessages(activeThreadId);
   }, [activeThreadId, loadMessages]);
+
+  useEffect(() => {
+    if (!activeThreadId || isSending || isLoadingMessages || messages.length === 0) {
+      return;
+    }
+
+    const current = messagesCacheRef.current.get(activeThreadId);
+    messagesCacheRef.current.set(activeThreadId, {
+      data: messages,
+      fetchedAt: Date.now(),
+      etag: current?.etag ?? null,
+    });
+  }, [activeThreadId, isLoadingMessages, isSending, messages]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -2287,6 +2852,344 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
     return () => window.cancelAnimationFrame(frameId);
   }, [messages, isSending, syncScrollToBottomVisibility]);
 
+  const handleTogglePinConversation = useCallback((threadId: string) => {
+    if (pendingConversationIdsRef.current.has(threadId)) {
+      return;
+    }
+
+    setErrorMessage(null);
+    setPinnedThreadIds((current) =>
+      current.includes(threadId) ? current.filter((id) => id !== threadId) : [threadId, ...current]
+    );
+  }, []);
+
+  const handleOpenRenameConversation = useCallback((threadId: string, currentTitle: string) => {
+    if (!threadId || pendingConversationIdsRef.current.has(threadId)) {
+      return;
+    }
+
+    setRenameDialogState({ threadId, currentTitle });
+    setRenameDraftTitle(currentTitle);
+    setRenameDialogError(null);
+  }, []);
+
+  const handleSubmitRenameConversation = useCallback(async () => {
+    if (!renameDialogState || isRenamingConversation) {
+      return;
+    }
+
+    const threadId = renameDialogState.threadId;
+    const currentTitle = renameDialogState.currentTitle;
+    const nextTitle = normalizeThreadTitleInput(renameDraftTitle);
+
+    if (!nextTitle) {
+      setRenameDialogError("Chat title cannot be empty.");
+      return;
+    }
+
+    if (nextTitle === currentTitle) {
+      setRenameDialogState(null);
+      setRenameDialogError(null);
+      return;
+    }
+
+    if (!startConversationAction(threadId)) {
+      return;
+    }
+
+    setIsRenamingConversation(true);
+    setRenameDialogError(null);
+
+    try {
+      setErrorMessage(null);
+      const response = await fetch("/api/chat/threads", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ threadId, title: nextTitle }),
+      });
+      const payload = await readJsonResponse<{ error?: string; thread?: ThreadRecord }>(response);
+      if (!response.ok) {
+        throw new Error(payload?.error ?? "Unable to rename chat.");
+      }
+
+      const updatedThread = payload?.thread;
+      if (updatedThread) {
+        setThreads((current) =>
+          current.map((thread) => (thread.id === threadId ? { ...thread, ...updatedThread } : thread))
+        );
+
+        const cachedThreads = threadsCacheRef.current;
+        if (cachedThreads) {
+          setThreadsCache({
+            data: cachedThreads.data.map((thread) =>
+              thread.id === threadId ? { ...thread, ...updatedThread } : thread
+            ),
+            fetchedAt: Date.now(),
+            etag: null,
+          });
+          setLastThreadsRefreshAt(Date.now());
+        }
+      } else {
+        await loadThreads({ preferredThreadId: activeThreadId ?? threadId, force: true, silent: true });
+      }
+
+      setRenameDialogState(null);
+    } catch (error) {
+      setRenameDialogError(error instanceof Error ? error.message : "Unable to rename chat.");
+    } finally {
+      setIsRenamingConversation(false);
+      finishConversationAction(threadId);
+    }
+  }, [
+    activeThreadId,
+    finishConversationAction,
+    isRenamingConversation,
+    loadThreads,
+    renameDialogState,
+    renameDraftTitle,
+    setLastThreadsRefreshAt,
+    setThreadsCache,
+    startConversationAction,
+  ]);
+
+  const handleOpenShareConversation = useCallback((threadId: string, title: string) => {
+    if (!threadId || pendingConversationIdsRef.current.has(threadId)) {
+      return;
+    }
+
+    setShareDialogState({ threadId, title });
+    setShareDialogError(null);
+    setShareExpirationOption("7d");
+    setGeneratedShareLink(null);
+    setGeneratedShareExpiresAt(null);
+    setIsShareLinkCopied(false);
+  }, []);
+
+  const handleCreateShareLink = useCallback(async () => {
+    if (!shareDialogState || isCreatingShareLink) {
+      return;
+    }
+
+    const threadId = shareDialogState.threadId;
+    if (!startConversationAction(threadId)) {
+      return;
+    }
+
+    setIsCreatingShareLink(true);
+    setShareDialogError(null);
+
+    try {
+      const response = await fetch("/api/chat/shares", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId,
+          expiration: shareExpirationOption,
+        }),
+      });
+      const payload = await readJsonResponse<{ error?: string; shareUrl?: string; expiresAt?: number | null }>(
+        response
+      );
+      if (!response.ok || !payload?.shareUrl) {
+        throw new Error(payload?.error ?? "Unable to create share link.");
+      }
+
+      setGeneratedShareLink(payload.shareUrl);
+      setGeneratedShareExpiresAt(typeof payload.expiresAt === "number" ? payload.expiresAt : null);
+      setIsShareLinkCopied(false);
+    } catch (error) {
+      setShareDialogError(error instanceof Error ? error.message : "Unable to create share link.");
+    } finally {
+      setIsCreatingShareLink(false);
+      finishConversationAction(threadId);
+    }
+  }, [
+    finishConversationAction,
+    isCreatingShareLink,
+    shareDialogState,
+    shareExpirationOption,
+    startConversationAction,
+  ]);
+
+  const handleCopyShareLink = useCallback(async () => {
+    if (!generatedShareLink || !navigator.clipboard?.writeText) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(generatedShareLink);
+      setIsShareLinkCopied(true);
+      window.setTimeout(() => setIsShareLinkCopied(false), 1800);
+    } catch {
+      setShareDialogError("Unable to copy link to clipboard.");
+    }
+  }, [generatedShareLink]);
+
+  const resetFeedbackDialogForm = useCallback(() => {
+    setFeedbackType("feature_request");
+    setFeedbackArea("tool_generation");
+    setFeedbackRating(4);
+    setFeedbackImpactScore(3);
+    setFeedbackUrgencyScore(3);
+    setFeedbackRequestedFeature("");
+    setFeedbackMessage("");
+    setFeedbackDialogError(null);
+    setFeedbackDialogSuccessPriority(null);
+  }, []);
+
+  const handleOpenFeedbackDialog = useCallback(() => {
+    setActiveView("chat");
+    setFeedbackDialogError(null);
+    if (feedbackDialogSuccessPriority) {
+      resetFeedbackDialogForm();
+    }
+    setIsFeedbackDialogOpen(true);
+  }, [feedbackDialogSuccessPriority, resetFeedbackDialogForm]);
+
+  const handleCloseFeedbackDialog = useCallback(() => {
+    if (isSubmittingFeedback) {
+      return;
+    }
+    setIsFeedbackDialogOpen(false);
+    setFeedbackDialogError(null);
+  }, [isSubmittingFeedback]);
+
+  const handleSubmitFeedback = useCallback(async () => {
+    if (isSubmittingFeedback) {
+      return;
+    }
+
+    const normalizedMessage = feedbackMessage.trim();
+    const normalizedRequestedFeature = feedbackRequestedFeature.trim();
+
+    if (feedbackType === "feature_request" && !normalizedRequestedFeature) {
+      setFeedbackDialogError("Add the feature you want so we can prioritize it.");
+      return;
+    }
+
+    if (!normalizedMessage) {
+      setFeedbackDialogError("Share what should improve so we can act on it.");
+      return;
+    }
+
+    if (normalizedMessage.length < 12) {
+      setFeedbackDialogError("Please add a bit more detail (at least 12 characters).");
+      return;
+    }
+
+    if (!convexClient) {
+      setFeedbackDialogError("Feedback service is unavailable right now. Please try again.");
+      return;
+    }
+
+    setIsSubmittingFeedback(true);
+    setFeedbackDialogError(null);
+
+    try {
+      const result = (await convexClient.mutation(submitFeedbackMutationRef, {
+        feedbackType,
+        improvementArea: feedbackArea,
+        rating: feedbackRating,
+        impactScore: feedbackImpactScore,
+        urgencyScore: feedbackUrgencyScore,
+        requestedFeature: normalizedRequestedFeature || undefined,
+        message: normalizedMessage,
+        source: "chat_workspace_feedback_modal",
+        pagePath: typeof window !== "undefined" ? window.location.pathname : undefined,
+        sessionState: "authenticated",
+        userAgent: typeof navigator !== "undefined" ? navigator.userAgent : undefined,
+      })) as { improvementPriority: FeedbackPriority };
+
+      setFeedbackDialogSuccessPriority(result.improvementPriority);
+    } catch (error) {
+      console.error("Failed to submit chat feedback.", error);
+      setFeedbackDialogError("Could not submit feedback. Please try again.");
+    } finally {
+      setIsSubmittingFeedback(false);
+    }
+  }, [
+    feedbackArea,
+    feedbackImpactScore,
+    feedbackMessage,
+    feedbackRating,
+    feedbackRequestedFeature,
+    feedbackType,
+    feedbackUrgencyScore,
+    isSubmittingFeedback,
+  ]);
+
+  const handleDeleteConversation = useCallback(
+    async (threadId: string, title: string) => {
+      if (!threadId || !startConversationAction(threadId)) {
+        return;
+      }
+
+      const shouldDelete = window.confirm(
+        `Delete "${title || "this chat"}"? This will permanently remove the chat and all messages.`
+      );
+      if (!shouldDelete) {
+        finishConversationAction(threadId);
+        return;
+      }
+
+      const isDeletingActiveConversation = threadId === activeThreadId;
+      if (isDeletingActiveConversation && (isSending || isStreamingRef.current)) {
+        setErrorMessage("Please wait until the current response finishes before deleting this chat.");
+        finishConversationAction(threadId);
+        return;
+      }
+
+      try {
+        setErrorMessage(null);
+        const response = await fetch("/api/chat/threads", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ threadId }),
+        });
+        const payload = await readJsonResponse<{ error?: string }>(response);
+        if (!response.ok) {
+          throw new Error(payload?.error ?? "Unable to delete chat.");
+        }
+
+        setThreads((current) => current.filter((thread) => thread.id !== threadId));
+        setPinnedThreadIds((current) => current.filter((id) => id !== threadId));
+        messagesCacheRef.current.delete(threadId);
+        sharedChatStore.messagesCache.delete(threadId);
+
+        const cachedThreads = threadsCacheRef.current;
+        if (cachedThreads) {
+          setThreadsCache({
+            data: cachedThreads.data.filter((thread) => thread.id !== threadId),
+            fetchedAt: Date.now(),
+            etag: null,
+          });
+        }
+        setLastThreadsRefreshAt(Date.now());
+
+        if (isDeletingActiveConversation) {
+          setActiveView("chat");
+          setActiveThreadId(null);
+          setMessages([]);
+          setShowScrollToBottom(false);
+          setHeroCopy((current) => pickRandomHeroCopy(current.id));
+          router.replace("/new");
+        }
+      } catch (error) {
+        setErrorMessage(error instanceof Error ? error.message : "Unable to delete chat.");
+      } finally {
+        finishConversationAction(threadId);
+      }
+    },
+    [
+      activeThreadId,
+      finishConversationAction,
+      isSending,
+      router,
+      setLastThreadsRefreshAt,
+      setThreadsCache,
+      startConversationAction,
+    ]
+  );
+
   const handleSend = useCallback(async () => {
     const content = draft.trim();
     if (!content || isSending) {
@@ -2310,6 +3213,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
 
     let resolvedThreadId = activeThreadId;
     let streamedText = "";
+    let hasNavigatedToCreatedThread = false;
 
     try {
       const response = await fetch("/api/chat/stream", {
@@ -2318,6 +3222,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         body: JSON.stringify({
           threadId: activeThreadId ?? undefined,
           message: content,
+          model: selectedComposerModel ?? undefined,
         }),
       });
 
@@ -2334,6 +3239,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
           resolvedThreadId = event.threadId;
           setActiveThreadId(event.threadId);
           router.replace(`/chat/${encodeChatIdHash(event.threadId)}`);
+          hasNavigatedToCreatedThread = true;
           return;
         }
 
@@ -2353,18 +3259,18 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       });
 
       if (resolvedThreadId) {
-        if (isNewRoute) {
+        if (isNewRoute && !hasNavigatedToCreatedThread) {
           router.replace(`/chat/${encodeChatIdHash(resolvedThreadId)}`);
         }
-        await loadThreads({ preferredThreadId: resolvedThreadId });
+        await loadThreads({ preferredThreadId: resolvedThreadId, force: true });
       } else {
-        await loadThreads();
+        await loadThreads({ force: true });
       }
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Unable to send message.");
 
       if (resolvedThreadId) {
-        await loadThreads({ preferredThreadId: resolvedThreadId });
+        await loadThreads({ preferredThreadId: resolvedThreadId, force: true });
       } else {
         setMessages((current) =>
           current.filter(
@@ -2376,7 +3282,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       isStreamingRef.current = false;
       setIsSending(false);
     }
-  }, [activeThreadId, draft, isNewRoute, isSending, loadThreads, router]);
+  }, [activeThreadId, draft, isNewRoute, isSending, loadThreads, router, selectedComposerModel]);
 
   useGSAP(
     () => {
@@ -2433,9 +3339,22 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         conversations={conversations}
         isLoading={isLoadingThreads}
         isSettingsView={isSettingsView}
+        pendingConversationIds={pendingConversationIdSet}
+        onTogglePinConversation={handleTogglePinConversation}
+        onRenameConversation={(id, title) => {
+          handleOpenRenameConversation(id, title);
+        }}
+        onShareConversation={(id, title) => {
+          handleOpenShareConversation(id, title);
+        }}
+        onDeleteConversation={(id, title) => {
+          void handleDeleteConversation(id, title);
+        }}
+        onOpenFeedback={handleOpenFeedbackDialog}
         onSelectConversation={(id) => {
           if (isSending) return;
           if (id === activeThreadId) return;
+          if (pendingConversationIdsRef.current.has(id)) return;
           setActiveView("chat");
           setErrorMessage(null);
           setIsLoadingMessages(true);
@@ -2580,6 +3499,9 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
               value={draft}
               onChange={setDraft}
               onSend={() => void handleSend()}
+              modelGroups={composerModelGroups}
+              selectedModel={selectedComposerModel}
+              onSelectModel={setSelectedComposerModel}
               isSending={isSending}
               isHero={isFreshChat}
             />
@@ -2613,6 +3535,412 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
           )}
         </div>
       </main>
+
+      {isFeedbackDialogOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/68 px-4 backdrop-blur-sm">
+          <div className="w-full max-w-2xl rounded-2xl border border-white/12 bg-[#131315] p-5 shadow-[0_22px_60px_rgba(0,0,0,0.5)]">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-[17px] font-semibold text-white">Product feedback</h2>
+                <p className="mt-1 text-[12.5px] text-white/58">
+                  Help us improve Kora and tell us which features you want next.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseFeedbackDialog}
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-white/10 text-white/60 transition-colors hover:bg-white/[0.08] hover:text-white"
+                aria-label="Close feedback dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {feedbackDialogSuccessPriority ? (
+              <div className="rounded-xl border border-white/12 bg-black/22 p-4">
+                <p className="text-[14px] font-medium text-white/90">Thanks. Feedback received.</p>
+                <p className="mt-1 text-[12.5px] text-white/60">
+                  Your submission was tagged as{" "}
+                  <span className="font-semibold capitalize text-white">{feedbackDialogSuccessPriority}</span>{" "}
+                  priority for product planning.
+                </p>
+                <div className="mt-4 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={resetFeedbackDialogForm}
+                    className="cursor-pointer rounded-lg border border-white/12 bg-white/[0.03] px-3 py-2 text-[12px] font-medium text-white/75 transition-colors hover:bg-white/[0.08] hover:text-white"
+                  >
+                    Submit another
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCloseFeedbackDialog}
+                    className="cursor-pointer rounded-lg border border-[#f1b08a]/35 bg-[#f1b08a]/15 px-3 py-2 text-[12px] font-semibold text-[#f7cfb3] transition-colors hover:bg-[#f1b08a]/24"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div>
+                  <p className="mb-2 text-[12px] font-medium text-white/68">Feedback type</p>
+                  <div className="flex flex-wrap gap-2">
+                    {feedbackTypeOptions.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        onClick={() => setFeedbackType(option.value)}
+                        className={cn(
+                          "cursor-pointer rounded-lg border px-3 py-1.5 text-[12px] font-medium transition-colors",
+                          feedbackType === option.value
+                            ? "border-[#f1b08a]/40 bg-[#f1b08a]/14 text-[#f7cfb3]"
+                            : "border-white/12 bg-white/[0.03] text-white/72 hover:bg-white/[0.08] hover:text-white"
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <p className="mb-2 text-[12px] font-medium text-white/68">Improvement area</p>
+                  <div className="flex flex-wrap gap-2">
+                    {feedbackAreaOptions.map((option) => (
+                      <button
+                        key={option.value}
+                        type="button"
+                        onClick={() => setFeedbackArea(option.value)}
+                        className={cn(
+                          "cursor-pointer rounded-lg border px-3 py-1.5 text-[12px] font-medium transition-colors",
+                          feedbackArea === option.value
+                            ? "border-[#f1b08a]/40 bg-[#f1b08a]/14 text-[#f7cfb3]"
+                            : "border-white/12 bg-white/[0.03] text-white/72 hover:bg-white/[0.08] hover:text-white"
+                        )}
+                      >
+                        {option.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label htmlFor="feedback-feature-input" className="text-[12px] font-medium text-white/68">
+                    Suggested feature
+                  </label>
+                  <input
+                    id="feedback-feature-input"
+                    value={feedbackRequestedFeature}
+                    onChange={(event) => {
+                      setFeedbackRequestedFeature(event.target.value);
+                      if (feedbackDialogError) {
+                        setFeedbackDialogError(null);
+                      }
+                    }}
+                    maxLength={MAX_FEATURE_REQUEST_LENGTH}
+                    className="w-full rounded-lg border border-white/14 bg-black/25 px-3 py-2 text-[13px] text-white outline-none transition-colors placeholder:text-white/30 focus:border-[#f1b08a]/50 focus:ring-2 focus:ring-[#f1b08a]/20"
+                    placeholder="Example: Thread folders with search"
+                  />
+                  <p className="text-[11px] text-white/42">
+                    {feedbackRequestedFeature.trim().length}/{MAX_FEATURE_REQUEST_LENGTH}
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="feedback-message-input" className="text-[12px] font-medium text-white/68">
+                      What should improve
+                    </label>
+                    <span className="text-[11px] text-white/42">
+                      {feedbackMessageLength}/{MAX_FEEDBACK_MESSAGE_LENGTH}
+                    </span>
+                  </div>
+                  <textarea
+                    id="feedback-message-input"
+                    value={feedbackMessage}
+                    onChange={(event) => {
+                      setFeedbackMessage(event.target.value);
+                      if (feedbackDialogError) {
+                        setFeedbackDialogError(null);
+                      }
+                    }}
+                    maxLength={MAX_FEEDBACK_MESSAGE_LENGTH}
+                    rows={4}
+                    className="w-full resize-none rounded-lg border border-white/14 bg-black/25 px-3 py-2 text-[13px] leading-relaxed text-white outline-none transition-colors placeholder:text-white/30 focus:border-[#f1b08a]/50 focus:ring-2 focus:ring-[#f1b08a]/20"
+                    placeholder="Tell us what should change and why it matters."
+                  />
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <div className="rounded-lg border border-white/12 bg-black/22 p-3">
+                    <p className="mb-2 text-[11px] font-medium text-white/58">Current experience</p>
+                    <div className="flex items-center gap-1">
+                      {FEEDBACK_SCORE_OPTIONS.map((score) => (
+                        <button
+                          key={`feedback-rating-${score}`}
+                          type="button"
+                          onClick={() => setFeedbackRating(score)}
+                          className={cn(
+                            "flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[11px] font-semibold transition-colors",
+                            score <= feedbackRating
+                              ? "bg-white text-black"
+                              : "bg-white/8 text-white/70 hover:bg-white/16"
+                          )}
+                        >
+                          {score}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-white/12 bg-black/22 p-3">
+                    <p className="mb-2 text-[11px] font-medium text-white/58">Impact if fixed</p>
+                    <div className="flex items-center gap-1">
+                      {FEEDBACK_SCORE_OPTIONS.map((score) => (
+                        <button
+                          key={`feedback-impact-${score}`}
+                          type="button"
+                          onClick={() => setFeedbackImpactScore(score)}
+                          className={cn(
+                            "flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[11px] font-semibold transition-colors",
+                            score <= feedbackImpactScore
+                              ? "bg-white text-black"
+                              : "bg-white/8 text-white/70 hover:bg-white/16"
+                          )}
+                        >
+                          {score}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-white/12 bg-black/22 p-3">
+                    <p className="mb-2 text-[11px] font-medium text-white/58">Urgency</p>
+                    <div className="flex items-center gap-1">
+                      {FEEDBACK_SCORE_OPTIONS.map((score) => (
+                        <button
+                          key={`feedback-urgency-${score}`}
+                          type="button"
+                          onClick={() => setFeedbackUrgencyScore(score)}
+                          className={cn(
+                            "flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[11px] font-semibold transition-colors",
+                            score <= feedbackUrgencyScore
+                              ? "bg-white text-black"
+                              : "bg-white/8 text-white/70 hover:bg-white/16"
+                          )}
+                        >
+                          {score}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {feedbackDialogError && <p className="text-[12px] text-red-200">{feedbackDialogError}</p>}
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCloseFeedbackDialog}
+                    disabled={isSubmittingFeedback}
+                    className="cursor-pointer rounded-lg border border-white/12 bg-white/[0.03] px-3 py-2 text-[12px] font-medium text-white/75 transition-colors hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSubmitFeedback()}
+                    disabled={isSubmittingFeedback}
+                    className="inline-flex min-w-[138px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#f1b08a]/35 bg-[#f1b08a]/15 px-3 py-2 text-[12px] font-semibold text-[#f7cfb3] transition-colors hover:bg-[#f1b08a]/24 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {isSubmittingFeedback ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                    {isSubmittingFeedback ? "Submitting..." : "Send feedback"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {renameDialogState && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 px-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-white/12 bg-[#131315] p-5 shadow-[0_22px_60px_rgba(0,0,0,0.5)]">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-[17px] font-semibold text-white">Rename chat</h2>
+                <p className="mt-1 text-[12.5px] text-white/58">
+                  Choose a concise name so this thread is easy to find later.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRenamingConversation) return;
+                  setRenameDialogState(null);
+                  setRenameDialogError(null);
+                }}
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-white/10 text-white/60 transition-colors hover:bg-white/[0.08] hover:text-white"
+                aria-label="Close rename dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label htmlFor="rename-chat-input" className="text-[12px] font-medium text-white/65">
+                Chat title
+              </label>
+              <input
+                id="rename-chat-input"
+                value={renameDraftTitle}
+                onChange={(event) => {
+                  setRenameDraftTitle(event.target.value);
+                  if (renameDialogError) {
+                    setRenameDialogError(null);
+                  }
+                }}
+                maxLength={MAX_THREAD_TITLE_LENGTH + 12}
+                autoFocus
+                className="w-full rounded-lg border border-white/14 bg-black/25 px-3 py-2 text-[14px] text-white outline-none transition-colors placeholder:text-white/30 focus:border-[#f1b08a]/50 focus:ring-2 focus:ring-[#f1b08a]/20"
+                placeholder="Enter a chat title"
+              />
+              <div className="flex items-center justify-between">
+                <p className="text-[11px] text-white/42">
+                  {normalizeThreadTitleInput(renameDraftTitle).length}/{MAX_THREAD_TITLE_LENGTH}
+                </p>
+                {renameDialogError && <p className="text-[11.5px] text-red-200">{renameDialogError}</p>}
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRenamingConversation) return;
+                  setRenameDialogState(null);
+                  setRenameDialogError(null);
+                }}
+                className="rounded-lg border border-white/12 bg-white/[0.03] px-3 py-2 text-[12px] font-medium text-white/75 transition-colors hover:bg-white/[0.08] hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSubmitRenameConversation()}
+                disabled={isRenamingConversation}
+                className="inline-flex min-w-[116px] cursor-pointer items-center justify-center rounded-lg border border-[#f1b08a]/35 bg-[#f1b08a]/15 px-3 py-2 text-[12px] font-semibold text-[#f7cfb3] transition-colors hover:bg-[#f1b08a]/24 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isRenamingConversation ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Save title"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {shareDialogState && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/68 px-4 backdrop-blur-sm">
+          <div className="w-full max-w-xl rounded-2xl border border-white/12 bg-[#131315] p-5 shadow-[0_22px_60px_rgba(0,0,0,0.5)]">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-[17px] font-semibold text-white">Share chat</h2>
+                <p className="mt-1 text-[12.5px] text-white/58">
+                  Creates a read-only link to this specific chat. Visitors cannot send messages.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isCreatingShareLink) return;
+                  setShareDialogState(null);
+                  setShareDialogError(null);
+                  setGeneratedShareLink(null);
+                  setGeneratedShareExpiresAt(null);
+                }}
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-white/10 text-white/60 transition-colors hover:bg-white/[0.08] hover:text-white"
+                aria-label="Close share dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-black/22 p-3.5">
+              <p className="truncate text-[12.5px] text-white/82">{shareDialogState.title}</p>
+              <p className="mt-1 text-[11px] text-white/46">{shareDialogState.threadId}</p>
+            </div>
+
+            <div className="mt-4">
+              <p className="mb-2 text-[12px] font-medium text-white/68">Link expiration</p>
+              <div className="flex flex-wrap gap-2">
+                {SHARE_EXPIRATION_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    onClick={() => {
+                      if (isCreatingShareLink) return;
+                      setShareExpirationOption(option.value);
+                    }}
+                    className={cn(
+                      "rounded-lg border px-3 py-1.5 text-[12px] font-medium transition-colors cursor-pointer",
+                      shareExpirationOption === option.value
+                        ? "border-[#f1b08a]/40 bg-[#f1b08a]/14 text-[#f7cfb3]"
+                        : "border-white/12 bg-white/[0.03] text-white/72 hover:bg-white/[0.08] hover:text-white"
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-4 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCreateShareLink()}
+                disabled={isCreatingShareLink}
+                className="inline-flex min-w-[140px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#f1b08a]/35 bg-[#f1b08a]/15 px-3 py-2 text-[12px] font-semibold text-[#f7cfb3] transition-colors hover:bg-[#f1b08a]/24 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isCreatingShareLink ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Link2 className="h-3.5 w-3.5" />
+                )}
+                {generatedShareLink ? "Regenerate link" : "Generate link"}
+              </button>
+              {generatedShareExpiresAt !== null || shareExpirationOption === "never" ? (
+                <p className="inline-flex items-center gap-1.5 text-[11.5px] text-white/56">
+                  <Clock3 className="h-3.5 w-3.5" />
+                  Expires: {formatShareExpiryDate(generatedShareExpiresAt)}
+                </p>
+              ) : null}
+            </div>
+
+            {generatedShareLink && (
+              <div className="mt-4 space-y-2">
+                <label htmlFor="share-chat-link" className="text-[12px] font-medium text-white/68">
+                  Share URL
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="share-chat-link"
+                    value={generatedShareLink}
+                    readOnly
+                    className="min-w-0 flex-1 rounded-lg border border-white/14 bg-black/25 px-3 py-2 text-[13px] text-white/90 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyShareLink()}
+                    className="rounded-lg border border-white/12 bg-white/[0.03] px-3 py-2 text-[12px] font-medium text-white/78 transition-colors hover:bg-white/[0.08] hover:text-white cursor-pointer"
+                  >
+                    {isShareLinkCopied ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {shareDialogError && <p className="mt-3 text-[12px] text-red-200">{shareDialogError}</p>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

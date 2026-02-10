@@ -23,12 +23,28 @@ export type ChatMessageRecord = {
   createdAt: number;
 };
 
+export type ChatThreadShareRecord = {
+  id: string;
+  userId: string;
+  threadId: string;
+  tokenHash: string;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number | null;
+  revokedAt: number | null;
+};
+
 const createThreadRef = makeFunctionReference<"mutation">("chat:createThread");
 const listThreadsForUserRef = makeFunctionReference<"query">("chat:listThreadsForUser");
 const getThreadForUserRef = makeFunctionReference<"query">("chat:getThreadForUser");
 const listMessagesForThreadRef = makeFunctionReference<"query">("chat:listMessagesForThread");
 const appendMessageRef = makeFunctionReference<"mutation">("chat:appendMessage");
 const updateThreadTitleRef = makeFunctionReference<"mutation">("chat:updateThreadTitle");
+const deleteThreadRef = makeFunctionReference<"mutation">("chat:deleteThread");
+const createThreadShareRef = makeFunctionReference<"mutation">("chat:createThreadShare");
+const getActiveThreadShareByTokenHashRef = makeFunctionReference<"query">(
+  "chat:getActiveThreadShareByTokenHash"
+);
 
 function requireEnv(name: string) {
   const value = process.env[name];
@@ -84,6 +100,30 @@ function mapMessage(
     role: doc.role,
     ciphertext: doc.ciphertext,
     createdAt: doc.createdAt,
+  };
+}
+
+function mapThreadShare(
+  doc: {
+    _id: string;
+    userId: string;
+    threadId: string;
+    tokenHash: string;
+    createdAt: number;
+    updatedAt: number;
+    expiresAt?: number;
+    revokedAt?: number;
+  }
+): ChatThreadShareRecord {
+  return {
+    id: doc._id,
+    userId: doc.userId,
+    threadId: doc.threadId,
+    tokenHash: doc.tokenHash,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+    expiresAt: doc.expiresAt ?? null,
+    revokedAt: doc.revokedAt ?? null,
   };
 }
 
@@ -190,4 +230,60 @@ export async function updateChatThreadTitle(params: {
     titleCiphertext: params.titleCiphertext,
     updatedAt: params.updatedAt,
   })) as { updatedAt: number };
+}
+
+export async function deleteChatThread(params: { userId: string; threadId: string }) {
+  const client = getConvexClient();
+  return (await client.mutation(deleteThreadRef, {
+    serverSecret: getServerSecret(),
+    userId: params.userId,
+    threadId: params.threadId,
+  })) as { deletedMessages: number };
+}
+
+export async function createChatThreadShare(params: {
+  userId: string;
+  threadId: string;
+  tokenHash: string;
+  expiresAt?: number | null;
+  createdAt?: number;
+}) {
+  const client = getConvexClient();
+  return (await client.mutation(createThreadShareRef, {
+    serverSecret: getServerSecret(),
+    userId: params.userId,
+    threadId: params.threadId,
+    tokenHash: params.tokenHash,
+    expiresAt: params.expiresAt ?? undefined,
+    createdAt: params.createdAt,
+  })) as { shareId: string; createdAt: number; expiresAt: number | null };
+}
+
+export async function getActiveChatThreadShareByTokenHash(params: {
+  tokenHash: string;
+  now?: number;
+}) {
+  const client = getConvexClient();
+  const row = (await client.query(getActiveThreadShareByTokenHashRef, {
+    serverSecret: getServerSecret(),
+    tokenHash: params.tokenHash,
+    now: params.now,
+  })) as
+    | {
+        _id: string;
+        userId: string;
+        threadId: string;
+        tokenHash: string;
+        createdAt: number;
+        updatedAt: number;
+        expiresAt?: number;
+        revokedAt?: number;
+      }
+    | null;
+
+  if (!row) {
+    return null;
+  }
+
+  return mapThreadShare(row);
 }

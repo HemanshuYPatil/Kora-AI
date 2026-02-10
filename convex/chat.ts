@@ -164,3 +164,98 @@ export const updateThreadTitle = mutationGeneric({
     return { updatedAt };
   },
 });
+
+export const deleteThread = mutationGeneric({
+  args: {
+    serverSecret: v.string(),
+    userId: v.id("authUsers"),
+    threadId: v.id("chatThreads"),
+  },
+  handler: async (ctx, args) => {
+    assertServerAccess(args.serverSecret);
+
+    const thread = await ctx.db.get(args.threadId);
+    if (!thread || thread.userId !== args.userId) {
+      throw new Error("Unauthorized.");
+    }
+
+    const messages = await ctx.db
+      .query("chatMessages")
+      .withIndex("by_thread_created", (q) => q.eq("threadId", args.threadId))
+      .collect();
+
+    for (const message of messages) {
+      await ctx.db.delete(message._id);
+    }
+
+    await ctx.db.delete(args.threadId);
+
+    return { deletedMessages: messages.length };
+  },
+});
+
+export const createThreadShare = mutationGeneric({
+  args: {
+    serverSecret: v.string(),
+    userId: v.id("authUsers"),
+    threadId: v.id("chatThreads"),
+    tokenHash: v.string(),
+    expiresAt: v.optional(v.number()),
+    createdAt: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    assertServerAccess(args.serverSecret);
+
+    const thread = await ctx.db.get(args.threadId);
+    if (!thread || thread.userId !== args.userId) {
+      throw new Error("Unauthorized.");
+    }
+
+    const now = args.createdAt ?? Date.now();
+    const shareId = await ctx.db.insert("chatThreadShares", {
+      userId: args.userId,
+      threadId: args.threadId,
+      tokenHash: args.tokenHash,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt: args.expiresAt,
+    });
+
+    return {
+      shareId,
+      createdAt: now,
+      expiresAt: args.expiresAt ?? null,
+    };
+  },
+});
+
+export const getActiveThreadShareByTokenHash = queryGeneric({
+  args: {
+    serverSecret: v.string(),
+    tokenHash: v.string(),
+    now: v.optional(v.number()),
+  },
+  handler: async (ctx, args) => {
+    assertServerAccess(args.serverSecret);
+
+    const now = args.now ?? Date.now();
+    const share = await ctx.db
+      .query("chatThreadShares")
+      .withIndex("by_token_hash", (q) => q.eq("tokenHash", args.tokenHash))
+      .first();
+
+    if (!share) {
+      return null;
+    }
+
+    if (typeof share.revokedAt === "number") {
+      return null;
+    }
+
+    if (typeof share.expiresAt === "number" && share.expiresAt <= now) {
+      return null;
+    }
+
+    return share;
+  },
+});

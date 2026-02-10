@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useRef, useState, type ReactNode } from 
 import { gsap, useGSAP } from "@/lib/gsap";
 import { HowItWorksModal } from "./HowItWorksModal";
 import { AuthModal } from "./AuthModal";
+import { FeedbackModal } from "./FeedbackModal";
 
 const coreFeatures = [
   {
@@ -1233,6 +1234,13 @@ export default function LandingPage() {
                   </details>
                 );
               })}
+            </div>
+
+            <div className="mt-10">
+              <FeedbackModal
+                hasSession={hasSession}
+                trigger={<PillActionButton label="Share product feedback" ghost />}
+              />
             </div>
           </div>
         </section>

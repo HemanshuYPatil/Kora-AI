@@ -9,6 +9,41 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   }).index("by_email", ["email"]),
+  feedbackEntries: defineTable({
+    name: v.optional(v.string()),
+    email: v.optional(v.string()),
+    feedbackType: v.union(
+      v.literal("bug"),
+      v.literal("feature_request"),
+      v.literal("ux"),
+      v.literal("performance"),
+      v.literal("integration"),
+      v.literal("general")
+    ),
+    improvementArea: v.union(
+      v.literal("onboarding"),
+      v.literal("tool_generation"),
+      v.literal("deployment"),
+      v.literal("agent_sync"),
+      v.literal("dashboard"),
+      v.literal("other")
+    ),
+    rating: v.number(),
+    impactScore: v.number(),
+    urgencyScore: v.number(),
+    improvementPriority: v.union(v.literal("low"), v.literal("medium"), v.literal("high")),
+    requestedFeature: v.optional(v.string()),
+    message: v.string(),
+    source: v.union(v.literal("landing_feedback_modal"), v.literal("chat_workspace_feedback_modal")),
+    status: v.union(v.literal("new"), v.literal("reviewed"), v.literal("planned"), v.literal("closed")),
+    pagePath: v.optional(v.string()),
+    sessionState: v.union(v.literal("guest"), v.literal("authenticated")),
+    userAgent: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_created_at", ["createdAt"])
+    .index("by_priority_created", ["improvementPriority", "createdAt"]),
   authUsers: defineTable({
     email: v.string(),
     passwordHash: v.optional(v.string()),
@@ -48,6 +83,18 @@ export default defineSchema({
     ciphertext: v.string(),
     createdAt: v.number(),
   })
+    .index("by_thread_created", ["threadId", "createdAt"])
+    .index("by_user_created", ["userId", "createdAt"]),
+  chatThreadShares: defineTable({
+    userId: v.id("authUsers"),
+    threadId: v.id("chatThreads"),
+    tokenHash: v.string(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+    expiresAt: v.optional(v.number()),
+    revokedAt: v.optional(v.number()),
+  })
+    .index("by_token_hash", ["tokenHash"])
     .index("by_thread_created", ["threadId", "createdAt"])
     .index("by_user_created", ["userId", "createdAt"]),
 });
