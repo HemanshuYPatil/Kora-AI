@@ -1,7 +1,7 @@
 # Kora - Master Context
 
 ## Last Updated
-- February 7, 2026
+- February 10, 2026
 
 ## Project Status
 - Phase 1 Design Specification (2026)
@@ -84,3 +84,4 @@ Kora is the "Wix of MCP." Users describe tools in natural language (Gmail, GitHu
 - Updated global typography and style tokens for a production-ready responsive landing page aesthetic.
 - Refined the landing page to follow `monoai.framer.website` UI/layout reference (hero, media, marquee, feature rails, workflow, FAQ, and CTA flow).
 - Added Convex as the primary application database with a waitlist intent mutation wired from the Auth modal flow.
+- Added an `agent/` module scaffold for pretrained-model orchestration with tool calling, safe tool execution, local data adapters, and CLI/HTTP runtime entrypoints.

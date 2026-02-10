@@ -1,0 +1,19 @@
+{
+  "tables": {
+    "users": [
+      {
+        "id": "u_demo",
+        "email": "demo@kora.ai",
+        "plan": "free"
+      }
+    ],
+    "servers": [
+      {
+        "id": "srv_demo",
+        "name": "gmail-label-helper",
+        "status": "draft",
+        "ownerId": "u_demo"
+      }
+    ]
+  }
+}

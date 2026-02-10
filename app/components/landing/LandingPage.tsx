@@ -695,7 +695,7 @@ export default function LandingPage() {
           setHasSession(sessionExists);
 
           if (sessionExists) {
-            window.location.assign("/new");
+            window.location.assign("/chat");
             return;
           }
 
@@ -928,7 +928,7 @@ export default function LandingPage() {
 
             <div className="hidden lg:block">
               {hasSession ? (
-                <PillButton label="Get started" href="/new" ghost />
+                <PillButton label="Get started" href="/chat" ghost />
               ) : (
                 <AuthModal
                   trigger={<PillActionButton label="Get started" ghost />}
@@ -963,7 +963,7 @@ export default function LandingPage() {
                 <AuthModal
                   open={isPrimaryAuthOpen}
                   onOpenChange={setIsPrimaryAuthOpen}
-                  callbackUrl="/new"
+                  callbackUrl="/chat"
                   trigger={
                     <PillActionButton
                       label="Let's Go"

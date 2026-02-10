@@ -9,16 +9,59 @@ export type AuthUserRecord = {
   email: string;
   passwordHash?: string;
   name?: string;
+  preferredName?: string;
+  workFunction?: string;
+  responsePreference?: string;
+  notifyOnCompletion?: boolean;
+  marketingEmails?: boolean;
+  productUpdates?: boolean;
   image?: string;
   provider: "credentials" | "github";
+  createdAt?: number;
+  updatedAt?: number;
+  lastLoginAt?: number;
+};
+
+export type AuthUserAccountProfile = {
+  id: string;
+  email: string;
+  name?: string;
+  preferredName?: string;
+  workFunction?: string;
+  responsePreference?: string;
+  notifyOnCompletion?: boolean;
+  marketingEmails?: boolean;
+  productUpdates?: boolean;
+  image?: string;
+  provider: "credentials" | "github";
+  createdAt: number;
+  updatedAt: number;
+  lastLoginAt: number | null;
+};
+
+export type AuthSessionRecord = {
+  id: string;
+  userId: string;
+  provider: string;
+  sessionTokenHash: string;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number;
+  revokedAt: number | null;
 };
 
 const getUserByEmailForAuthRef = makeFunctionReference<"query">("auth:getUserByEmailForAuth");
+const getUserByIdForAccountRef = makeFunctionReference<"query">("auth:getUserByIdForAccount");
 const createCredentialsUserRef = makeFunctionReference<"mutation">("auth:createCredentialsUser");
 const markCredentialsLoginRef = makeFunctionReference<"mutation">("auth:markCredentialsLogin");
+const updateUserProfileRef = makeFunctionReference<"mutation">("auth:updateUserProfile");
 const upsertOAuthUserRef = makeFunctionReference<"mutation">("auth:upsertOAuthUser");
 const upsertAuthSessionRef = makeFunctionReference<"mutation">("auth:upsertAuthSession");
 const revokeAuthSessionRef = makeFunctionReference<"mutation">("auth:revokeAuthSession");
+const listActiveSessionsForUserRef = makeFunctionReference<"query">("auth:listActiveSessionsForUser");
+const revokeAuthSessionByIdForUserRef = makeFunctionReference<"mutation">("auth:revokeAuthSessionByIdForUser");
+const revokeAllAuthSessionsForUserRef = makeFunctionReference<"mutation">("auth:revokeAllAuthSessionsForUser");
+const deleteAccountAndPurgeDataRef = makeFunctionReference<"mutation">("auth:deleteAccountAndPurgeData");
 
 function requireEnv(name: string) {
   const value = process.env[name];
@@ -54,6 +97,40 @@ export async function getAuthUserByEmail(email: string): Promise<AuthUserRecord 
   return result;
 }
 
+export async function getAuthUserByIdForAccount(userId: string): Promise<AuthUserAccountProfile | null> {
+  const client = getConvexClient();
+  const result = (await client.query(getUserByIdForAccountRef, {
+    serverSecret: getConvexServerSecret(),
+    userId,
+  })) as
+    | {
+        id: string;
+        email: string;
+        name?: string;
+        preferredName?: string;
+        workFunction?: string;
+        responsePreference?: string;
+        notifyOnCompletion?: boolean;
+        marketingEmails?: boolean;
+        productUpdates?: boolean;
+        image?: string;
+        provider: "credentials" | "github";
+        createdAt: number;
+        updatedAt: number;
+        lastLoginAt?: number;
+      }
+    | null;
+
+  if (!result) {
+    return null;
+  }
+
+  return {
+    ...result,
+    lastLoginAt: typeof result.lastLoginAt === "number" ? result.lastLoginAt : null,
+  };
+}
+
 export async function createCredentialsAuthUser(email: string, passwordHash: string) {
   const client = getConvexClient();
   return (await client.mutation(createCredentialsUserRef, {
@@ -68,6 +145,30 @@ export async function markCredentialsLogin(userId: string) {
   await client.mutation(markCredentialsLoginRef, {
     serverSecret: getConvexServerSecret(),
     userId,
+  });
+}
+
+export async function updateAuthUserProfile(params: {
+  userId: string;
+  name: string;
+  preferredName: string;
+  workFunction?: string;
+  responsePreference?: string;
+  notifyOnCompletion: boolean;
+  marketingEmails: boolean;
+  productUpdates: boolean;
+}) {
+  const client = getConvexClient();
+  await client.mutation(updateUserProfileRef, {
+    serverSecret: getConvexServerSecret(),
+    userId: params.userId,
+    name: params.name,
+    preferredName: params.preferredName,
+    workFunction: params.workFunction,
+    responsePreference: params.responsePreference,
+    notifyOnCompletion: params.notifyOnCompletion,
+    marketingEmails: params.marketingEmails,
+    productUpdates: params.productUpdates,
   });
 }
 
@@ -110,5 +211,60 @@ export async function revokeAuthSession(sessionTokenHash: string) {
   await client.mutation(revokeAuthSessionRef, {
     serverSecret: getConvexServerSecret(),
     sessionTokenHash,
+  });
+}
+
+export async function listActiveAuthSessionsForUser(userId: string, now = Date.now()): Promise<AuthSessionRecord[]> {
+  const client = getConvexClient();
+  const rows = (await client.query(listActiveSessionsForUserRef, {
+    serverSecret: getConvexServerSecret(),
+    userId,
+    now,
+  })) as Array<{
+    _id: string;
+    userId: string;
+    provider: string;
+    sessionTokenHash: string;
+    createdAt: number;
+    updatedAt: number;
+    expiresAt: number;
+    revokedAt?: number;
+  }>;
+
+  return rows.map((row) => ({
+    id: row._id,
+    userId: row.userId,
+    provider: row.provider,
+    sessionTokenHash: row.sessionTokenHash,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    expiresAt: row.expiresAt,
+    revokedAt: typeof row.revokedAt === "number" ? row.revokedAt : null,
+  }));
+}
+
+export async function revokeAuthSessionByIdForUser(userId: string, sessionId: string) {
+  const client = getConvexClient();
+  await client.mutation(revokeAuthSessionByIdForUserRef, {
+    serverSecret: getConvexServerSecret(),
+    userId,
+    sessionId,
+  });
+}
+
+export async function revokeAllAuthSessionsForUser(userId: string, exceptSessionTokenHash?: string) {
+  const client = getConvexClient();
+  await client.mutation(revokeAllAuthSessionsForUserRef, {
+    serverSecret: getConvexServerSecret(),
+    userId,
+    exceptSessionTokenHash,
+  });
+}
+
+export async function deleteAuthAccountAndPurgeData(userId: string) {
+  const client = getConvexClient();
+  await client.mutation(deleteAccountAndPurgeDataRef, {
+    serverSecret: getConvexServerSecret(),
+    userId,
   });
 }

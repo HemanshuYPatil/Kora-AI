@@ -1,4 +1,4 @@
-import ChatWorkspace from "@/components/chat/ChatWorkspace";
+import { redirect } from "next/navigation";
 
 export default async function ChatThreadPage({
   params,
@@ -6,6 +6,5 @@ export default async function ChatThreadPage({
   params: Promise<{ chatIDHash: string }>;
 }) {
   const { chatIDHash } = await params;
-
-  return <ChatWorkspace chatIDHash={chatIDHash} />;
+  redirect(`/chat?chat=${encodeURIComponent(chatIDHash)}`);
 }

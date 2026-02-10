@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as apiServices from "../apiServices.js";
 import type * as auth from "../auth.js";
 import type * as chat from "../chat.js";
 import type * as feedback from "../feedback.js";
@@ -20,6 +21,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  apiServices: typeof apiServices;
   auth: typeof auth;
   chat: typeof chat;
   feedback: typeof feedback;

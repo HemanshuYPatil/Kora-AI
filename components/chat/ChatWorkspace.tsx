@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { gsap, useGSAP } from "@/lib/gsap";
 import {
-  Plus,
   ArrowUp,
   ArrowDown,
   ArrowLeft,
@@ -31,6 +30,10 @@ import {
   Wrench,
   CircleCheckBig,
   Globe,
+  Sparkles,
+  BrainCircuit,
+  Atom,
+  KeyRound,
   Loader2,
   X,
   Link2,
@@ -57,7 +60,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -65,10 +67,9 @@ import { AnimatedShinyText } from "@/components/ui/animated-shiny-text";
 import { ConvexReactClient } from "convex/react";
 import { makeFunctionReference } from "convex/server";
 import {
-  API_SERVICES_STORAGE_KEY,
   API_PROVIDER_CATALOG,
-  readApiServicesStorage,
   type ApiProviderId,
+  type ApiProviderStoredConfig,
   type ApiServicesStoragePayload,
 } from "@/lib/api-services";
 
@@ -125,9 +126,71 @@ const SHARE_EXPIRATION_OPTIONS = [
 ] as const;
 
 type ShareExpirationOption = (typeof SHARE_EXPIRATION_OPTIONS)[number]["value"];
+type ProviderApiKeyExpirationOption = "1h" | "3h" | "1d" | "2d" | "3d" | "4d" | "5d" | "6d" | "7d" | "30d" | "never";
 type FeedbackType = "bug" | "feature_request" | "ux" | "performance" | "integration" | "general";
 type ImprovementArea = "onboarding" | "tool_generation" | "deployment" | "agent_sync" | "dashboard" | "other";
 type FeedbackPriority = "low" | "medium" | "high";
+
+const PROVIDER_API_KEY_EXPIRATION_OPTIONS: ReadonlyArray<{
+  value: ProviderApiKeyExpirationOption;
+  label: string;
+  durationMs: number | null;
+}> = [
+  { value: "1h", label: "1 hour", durationMs: 60 * 60 * 1000 },
+  { value: "3h", label: "3 hours", durationMs: 3 * 60 * 60 * 1000 },
+  { value: "1d", label: "1 day", durationMs: 24 * 60 * 60 * 1000 },
+  { value: "2d", label: "2 days", durationMs: 2 * 24 * 60 * 60 * 1000 },
+  { value: "3d", label: "3 days", durationMs: 3 * 24 * 60 * 60 * 1000 },
+  { value: "4d", label: "4 days", durationMs: 4 * 24 * 60 * 60 * 1000 },
+  { value: "5d", label: "5 days", durationMs: 5 * 24 * 60 * 60 * 1000 },
+  { value: "6d", label: "6 days", durationMs: 6 * 24 * 60 * 60 * 1000 },
+  { value: "7d", label: "7 days", durationMs: 7 * 24 * 60 * 60 * 1000 },
+  { value: "30d", label: "1 month", durationMs: 30 * 24 * 60 * 60 * 1000 },
+  { value: "never", label: "Never", durationMs: null },
+] as const;
+
+function resolveProviderApiKeyExpiryTimestamp(
+  option: ProviderApiKeyExpirationOption,
+  now = Date.now()
+): number | null {
+  const selected = PROVIDER_API_KEY_EXPIRATION_OPTIONS.find((item) => item.value === option);
+  if (!selected || selected.durationMs === null) {
+    return null;
+  }
+  return now + selected.durationMs;
+}
+
+function deriveProviderExpirationOption(expiresAt: number | null, now = Date.now()): ProviderApiKeyExpirationOption {
+  if (expiresAt === null) {
+    return "never";
+  }
+  const remaining = expiresAt - now;
+  if (remaining <= 0) {
+    return "1h";
+  }
+  const bounded = PROVIDER_API_KEY_EXPIRATION_OPTIONS.filter((item) => item.durationMs !== null);
+  for (const option of bounded) {
+    if ((option.durationMs ?? 0) >= remaining) {
+      return option.value;
+    }
+  }
+  return "30d";
+}
+
+function formatProviderApiKeyExpiry(expiresAt: number | null) {
+  if (expiresAt === null) {
+    return "Never expires";
+  }
+  return `Expires ${new Date(expiresAt).toLocaleString()}`;
+}
+
+async function computeSha256Hex(value: string) {
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(value);
+  const digest = await window.crypto.subtle.digest("SHA-256", bytes);
+  const digestArray = Array.from(new Uint8Array(digest));
+  return digestArray.map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 const FEEDBACK_SCORE_OPTIONS = [1, 2, 3, 4, 5] as const;
 const MAX_FEEDBACK_MESSAGE_LENGTH = 2000;
@@ -178,6 +241,10 @@ function encodeChatIdHash(threadId: string) {
     binary += String.fromCharCode(byte);
   });
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function buildChatThreadRoute(threadId: string) {
+  return `/chat?chat=${encodeURIComponent(encodeChatIdHash(threadId))}`;
 }
 
 function normalizeThreadTitleInput(input: string) {
@@ -234,9 +301,14 @@ function buildComposerModelGroupsFromPayload(payload: ApiServicesStoragePayload 
     return [];
   }
 
+  const now = Date.now();
   return API_PROVIDER_CATALOG.flatMap((provider) => {
     const providerConfig = payload.providers?.[provider.id];
     if (!providerConfig?.apiKeySha256?.trim()) {
+      return [];
+    }
+    const expiresAt = typeof providerConfig.apiKeyExpiresAt === "number" ? providerConfig.apiKeyExpiresAt : null;
+    if (expiresAt !== null && expiresAt <= now) {
       return [];
     }
     return [
@@ -853,10 +925,11 @@ const collapsedSidebarWidth = 62;
 const THREADS_CACHE_TTL_MS = 120_000;
 const MESSAGES_CACHE_TTL_MS = 120_000;
 const FOCUS_REFRESH_THROTTLE_MS = 45_000;
+const SESSION_SELECTED_MODEL_KEY = "kora.chat.selected-model.v1";
+const SESSION_SELECTED_PROVIDER_KEY = "kora.chat.selected-provider.v1";
 const settingsSections = [
   { id: "general", label: "General" },
   { id: "account", label: "Account" },
-  { id: "api-services", label: "API Services" },
   { id: "connectors", label: "Integrations" },
   { id: "claude-code", label: "Kora CLI Studio" },
 ] as const;
@@ -965,6 +1038,49 @@ type TraceSectionData = {
 type AgentTimelineItem =
   | { id: string; kind: "trace"; data: TraceSectionData }
   | { id: string; kind: "note"; message: string };
+
+function isApiProviderId(value: string): value is ApiProviderId {
+  return API_PROVIDER_CATALOG.some((provider) => provider.id === value);
+}
+
+function readSelectedModelFromSession() {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_SELECTED_MODEL_KEY);
+    return raw?.trim() ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function readSelectedProviderFromSession() {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_SELECTED_PROVIDER_KEY);
+    if (!raw) {
+      return null;
+    }
+    return isApiProviderId(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSelectedModelToSession(providerId: ApiProviderId, modelId: string) {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    window.sessionStorage.setItem(SESSION_SELECTED_MODEL_KEY, modelId);
+    window.sessionStorage.setItem(SESSION_SELECTED_PROVIDER_KEY, providerId);
+  } catch {
+    // Ignore sessionStorage write errors.
+  }
+}
 
 function TraceSection({
   data,
@@ -1290,7 +1406,7 @@ function DashboardSidebar({
                         <button
                           type="button"
                           aria-label={`Actions for ${chat.title}`}
-                          className="inline-flex h-8 w-8 items-center justify-center rounded-md text-white/45 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-white/[0.06] hover:text-white/85 group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:bg-white/[0.08] data-[state=open]:text-white/90 data-[state=open]:opacity-100"
+                          className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-white/45 opacity-0 transition-[opacity,color,background-color] duration-150 hover:bg-white/[0.06] hover:text-white/85 group-hover:opacity-100 group-focus-within:opacity-100 data-[state=open]:bg-white/[0.08] data-[state=open]:text-white/90 data-[state=open]:opacity-100"
                         >
                           <MoreHorizontal className="sidebar-icon h-4 w-4" />
                         </button>
@@ -1345,9 +1461,16 @@ function DashboardSidebar({
         )}
 
         {isLoading && (
-          <p className={cn("px-3 text-[13px] text-white/50", !isExpanded && "opacity-0")}>
-            Loading chats...
-          </p>
+          <div
+            className={cn(
+              "flex w-full justify-center",
+              hasRecentConversations ? "py-3" : "min-h-[42vh] items-center"
+            )}
+          >
+            <div className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/12 bg-white/[0.03]">
+              <Loader2 className="h-4 w-4 animate-spin text-white/70" />
+            </div>
+          </div>
         )}
 
         {!isLoading && !hasRecentConversations && (
@@ -1431,7 +1554,6 @@ function ChatMessageItem({
   const isUser = message.role === "user";
   const [animatedText, setAnimatedText] = useState(message.text);
   const assistantText = isUser || !isGenerating ? message.text : animatedText;
-  const showStreamingCursor = !isUser && isGenerating && (animatedText.length > 0 || message.text.length > 0);
   const hideUntilFirstToken = !isUser && isGenerating && message.text.length === 0 && animatedText.length === 0;
   const assistantBlocks = useMemo(
     () => (isUser ? [] : parseAssistantContent(assistantText)),
@@ -1594,9 +1716,6 @@ function ChatMessageItem({
                   </ul>
                 );
               })}
-              {showStreamingCursor && (
-                <span className="inline-block h-[1em] w-[2px] align-middle bg-white/60 animate-pulse" />
-              )}
             </div>
           </div>
         )}
@@ -1650,16 +1769,30 @@ function ChatLoadingIndicator({
 }) {
   const isThinking = variant === "thinking";
 
+  if (isThinking) {
+    return (
+      <div className={cn("chat-row flex w-full justify-center", className)}>
+        <div role="status" aria-live="polite" className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#17181a]/88 px-3.5 py-1.5">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-white/72" />
+          <AnimatedShinyText
+            shimmerWidth={96}
+            animationDuration={1.9}
+            className="[background-image:linear-gradient(110deg,rgba(255,255,255,0.24),rgba(255,255,255,0.95),rgba(255,255,255,0.24))] mx-0 max-w-none text-[12px] font-medium tracking-[0.01em]"
+          >
+            {label}
+          </AnimatedShinyText>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={cn("chat-row", className)}>
       <div
         role="status"
         aria-live="polite"
         className={cn(
-          "inline-flex items-center gap-2.5 rounded-2xl border px-3.5 py-2 backdrop-blur-sm transition-colors",
-          isThinking
-            ? "border-white/12 bg-[#17181a]/92 text-white/80"
-            : "border-white/10 bg-[#151618]/78 text-white/62"
+          "inline-flex items-center gap-2.5 rounded-2xl border border-white/10 bg-[#151618]/78 px-3.5 py-2 text-white/62 backdrop-blur-sm transition-colors"
         )}
       >
         <span className="inline-flex h-3.5 items-end gap-[3px]" aria-hidden="true">
@@ -1667,9 +1800,7 @@ function ChatLoadingIndicator({
           <span className="h-3 w-[3px] rounded-full bg-white/62 animate-pulse [animation-delay:-0.15s]" />
           <span className="h-2.5 w-[3px] rounded-full bg-white/78 animate-pulse" />
         </span>
-        <span className={cn("text-[12px] font-medium tracking-[0.01em]", isThinking ? "text-white/80" : "text-white/62")}>
-          {label}
-        </span>
+        <span className="text-[12px] font-medium tracking-[0.01em] text-white/62">{label}</span>
       </div>
     </div>
   );
@@ -1692,7 +1823,6 @@ function SettingsWorkspacePanel({
   const sectionRefs = useRef<Record<SettingsSectionId, HTMLDivElement | null>>({
     general: null,
     account: null,
-    "api-services": null,
     connectors: null,
     "claude-code": null,
   });
@@ -1930,13 +2060,6 @@ function SettingsWorkspacePanel({
             </p>
           </div>
 
-          <div ref={setSectionRef("api-services")} data-section="api-services" className={sectionCardClass}>
-            <h2 className="text-[22px] font-semibold tracking-tight text-white/92">API Services</h2>
-            <p className="mt-2 text-[14px] leading-relaxed text-white/58">
-              Configure personal OpenAI, Claude, and Gemini API credentials. Model choice appears in the chat composer.
-            </p>
-          </div>
-
           <div ref={setSectionRef("connectors")} data-section="connectors" className={sectionCardClass}>
             <h2 className="text-[22px] font-semibold tracking-tight text-white/92">Integrations</h2>
             <p className="mt-2 text-[14px] leading-relaxed text-white/58">
@@ -2110,22 +2233,721 @@ function ToolExecutionPanel() {
   );
 }
 
+function HeaderModelPicker({
+  selectedModel,
+  apiServicesPayload,
+  onSelectModel,
+  onSaveProviderConfig,
+  onClearProviderConfig,
+  onOpenProviderDialog,
+}: {
+  selectedModel: string | null;
+  apiServicesPayload: ApiServicesStoragePayload | null;
+  onSelectModel: (providerId: ApiProviderId, modelId: string) => void;
+  onSaveProviderConfig: (
+    providerId: ApiProviderId,
+    config: Pick<ApiProviderStoredConfig, "apiKeySha256" | "apiKeyExpiresAt">
+  ) => Promise<void> | void;
+  onClearProviderConfig: (providerId: ApiProviderId) => Promise<void> | void;
+  onOpenProviderDialog?: () => void;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [activeProviderId, setActiveProviderId] = useState<ApiProviderId>(API_PROVIDER_CATALOG[0]?.id ?? "openai");
+  const [hoveredProviderId, setHoveredProviderId] = useState<ApiProviderId | null>(null);
+  const [providerSearchQuery, setProviderSearchQuery] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [settingsProviderId, setSettingsProviderId] = useState<ApiProviderId | null>(null);
+  const [settingsApiKey, setSettingsApiKey] = useState("");
+  const [settingsExpiration, setSettingsExpiration] = useState<ProviderApiKeyExpirationOption>("never");
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [isSavingProviderKey, setIsSavingProviderKey] = useState(false);
+  const [providerNow, setProviderNow] = useState(0);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const dropdownPanelRef = useRef<HTMLDivElement>(null);
+  const modelListRef = useRef<HTMLDivElement>(null);
+  const settingsOverlayRef = useRef<HTMLDivElement>(null);
+  const settingsPanelRef = useRef<HTMLDivElement>(null);
+  const normalizedProviderQuery = providerSearchQuery.trim().toLowerCase();
+  const normalizedModelQuery = searchQuery.trim().toLowerCase();
+
+  const providerConfigMap = useMemo(() => {
+    const providers = apiServicesPayload?.providers ?? {};
+    return API_PROVIDER_CATALOG.reduce<Record<ApiProviderId, ApiProviderStoredConfig>>((acc, provider) => {
+      acc[provider.id] = providers[provider.id] ?? {};
+      return acc;
+    }, {} as Record<ApiProviderId, ApiProviderStoredConfig>);
+  }, [apiServicesPayload]);
+
+  const providerOptions = useMemo(() => {
+    const now = providerNow;
+    return API_PROVIDER_CATALOG.map((provider) => {
+      const config = providerConfigMap[provider.id];
+      const hasKey = Boolean(config?.apiKeySha256?.trim());
+      const expiresAt = typeof config?.apiKeyExpiresAt === "number" ? config.apiKeyExpiresAt : null;
+      const isExpired = hasKey && expiresAt !== null && expiresAt <= now;
+      const isActive = hasKey && !isExpired;
+
+      let statusLabel = "Missing key";
+      if (isActive) {
+        statusLabel = expiresAt === null ? "Active · Never" : `Active · ${new Date(expiresAt).toLocaleDateString()}`;
+      } else if (isExpired) {
+        statusLabel = `Expired · ${new Date(expiresAt!).toLocaleDateString()}`;
+      }
+
+      return {
+        providerId: provider.id,
+        providerLabel: provider.label,
+        models: [...provider.models],
+        hasKey,
+        expiresAt,
+        isExpired,
+        isActive,
+        statusLabel,
+      };
+    });
+  }, [providerConfigMap, providerNow]);
+
+  const filteredProviderOptions = useMemo(() => {
+    if (!normalizedProviderQuery) {
+      return providerOptions;
+    }
+    return providerOptions.filter((provider) => {
+      if (provider.providerLabel.toLowerCase().includes(normalizedProviderQuery)) {
+        return true;
+      }
+      return provider.models.some((modelId) => modelId.toLowerCase().includes(normalizedProviderQuery));
+    });
+  }, [normalizedProviderQuery, providerOptions]);
+
+  const selectedModelProviderId = useMemo(() => {
+    if (!selectedModel) {
+      return null;
+    }
+    return API_PROVIDER_CATALOG.find((provider) => provider.models.includes(selectedModel))?.id ?? null;
+  }, [selectedModel]);
+
+  const fallbackProviderId = useMemo(
+    () =>
+      selectedModelProviderId ??
+      providerOptions.find((provider) => provider.isActive)?.providerId ??
+      providerOptions[0]?.providerId ??
+      null,
+    [providerOptions, selectedModelProviderId]
+  );
+
+  const resolvedActiveProviderId = useMemo(() => {
+    if (providerOptions.some((provider) => provider.providerId === activeProviderId)) {
+      return activeProviderId;
+    }
+    return fallbackProviderId;
+  }, [activeProviderId, fallbackProviderId, providerOptions]);
+
+  const defaultModelOption = useMemo(() => {
+    const preferredProviderId = fallbackProviderId;
+    const preferredProvider =
+      (preferredProviderId
+        ? providerOptions.find((provider) => provider.providerId === preferredProviderId && provider.models.length > 0)
+        : null) ?? null;
+    if (preferredProvider) {
+      return {
+        providerId: preferredProvider.providerId,
+        providerLabel: preferredProvider.providerLabel,
+        modelId: preferredProvider.models[0],
+      };
+    }
+
+    const firstProviderWithModels = providerOptions.find((provider) => provider.models.length > 0);
+    if (!firstProviderWithModels) {
+      return null;
+    }
+    return {
+      providerId: firstProviderWithModels.providerId,
+      providerLabel: firstProviderWithModels.providerLabel,
+      modelId: firstProviderWithModels.models[0],
+    };
+  }, [fallbackProviderId, providerOptions]);
+
+  const effectiveSelectedModel = selectedModel ?? defaultModelOption?.modelId ?? null;
+  const effectiveSelectedProviderId = selectedModelProviderId ?? defaultModelOption?.providerId ?? null;
+
+  const resolvedHoveredProviderId = useMemo(() => {
+    if (!hoveredProviderId) {
+      return null;
+    }
+    return filteredProviderOptions.some((provider) => provider.providerId === hoveredProviderId)
+      ? hoveredProviderId
+      : null;
+  }, [filteredProviderOptions, hoveredProviderId]);
+
+  const panelProviderId = resolvedHoveredProviderId ?? resolvedActiveProviderId;
+
+  const activeProvider = useMemo(
+    () =>
+      providerOptions.find((provider) => provider.providerId === panelProviderId) ??
+      providerOptions[0] ??
+      null,
+    [panelProviderId, providerOptions]
+  );
+
+  const selectedModelLabel = useMemo(() => {
+    if (!effectiveSelectedModel) {
+      return null;
+    }
+    for (const provider of providerOptions) {
+      if (provider.models.includes(effectiveSelectedModel)) {
+        return `${provider.providerLabel} · ${effectiveSelectedModel}`;
+      }
+    }
+    return null;
+  }, [effectiveSelectedModel, providerOptions]);
+
+  const fallbackSelectionLabel = defaultModelOption
+    ? `${defaultModelOption.providerLabel} · ${defaultModelOption.modelId}`
+    : "Model routing";
+
+  const filteredModels = useMemo(() => {
+    if (!activeProvider) {
+      return [] as string[];
+    }
+    if (!normalizedModelQuery) {
+      return activeProvider.models;
+    }
+    return activeProvider.models.filter((modelId) => modelId.toLowerCase().includes(normalizedModelQuery));
+  }, [activeProvider, normalizedModelQuery]);
+
+  const openProviderSettingsDialog = useCallback(
+    (providerId: ApiProviderId) => {
+      const config = providerConfigMap[providerId];
+      const expiresAt = typeof config?.apiKeyExpiresAt === "number" ? config.apiKeyExpiresAt : null;
+      onOpenProviderDialog?.();
+      setProviderNow(Date.now());
+      setSettingsProviderId(providerId);
+      setSettingsApiKey("");
+      setSettingsExpiration(deriveProviderExpirationOption(expiresAt));
+      setSettingsError(null);
+    },
+    [onOpenProviderDialog, providerConfigMap]
+  );
+
+  const closeProviderSettingsDialog = useCallback(() => {
+    setSettingsProviderId(null);
+    setSettingsApiKey("");
+    setSettingsError(null);
+    setIsSavingProviderKey(false);
+  }, []);
+
+  const handleSaveProviderKey = useCallback(async () => {
+    if (!settingsProviderId || isSavingProviderKey) {
+      return;
+    }
+
+    const normalizedKey = settingsApiKey.trim();
+    const existingDigest = providerConfigMap[settingsProviderId]?.apiKeySha256?.trim() ?? "";
+    if (!normalizedKey && !existingDigest) {
+      setSettingsError("Enter an API key first.");
+      return;
+    }
+
+    setSettingsError(null);
+    setIsSavingProviderKey(true);
+
+    try {
+      const digest = normalizedKey ? await computeSha256Hex(normalizedKey) : existingDigest;
+      const expiresAt = resolveProviderApiKeyExpiryTimestamp(settingsExpiration);
+      await onSaveProviderConfig(settingsProviderId, {
+        apiKeySha256: digest,
+        apiKeyExpiresAt: expiresAt,
+      });
+      closeProviderSettingsDialog();
+    } catch {
+      setSettingsError("Could not save API key configuration.");
+      setIsSavingProviderKey(false);
+    }
+  }, [
+    closeProviderSettingsDialog,
+    isSavingProviderKey,
+    onSaveProviderConfig,
+    providerConfigMap,
+    settingsApiKey,
+    settingsExpiration,
+    settingsProviderId,
+  ]);
+
+  const handleClearProviderKey = useCallback(async () => {
+    if (!settingsProviderId) {
+      return;
+    }
+    try {
+      await onClearProviderConfig(settingsProviderId);
+      closeProviderSettingsDialog();
+    } catch {
+      setSettingsError("Could not clear API key configuration.");
+    }
+  }, [closeProviderSettingsDialog, onClearProviderConfig, settingsProviderId]);
+
+  useGSAP(
+    () => {
+      if (!isOpen || !dropdownPanelRef.current) {
+        return;
+      }
+
+      const panel = dropdownPanelRef.current;
+      gsap.fromTo(
+        panel,
+        { opacity: 0, y: 10, scale: 0.98, filter: "blur(8px)" },
+        { opacity: 1, y: 0, scale: 1, filter: "blur(0px)", duration: 0.3, ease: "power3.out" }
+      );
+
+      const providerRows = panel.querySelectorAll<HTMLElement>("[data-provider-row]");
+      gsap.fromTo(
+        providerRows,
+        { opacity: 0, x: -9 },
+        { opacity: 1, x: 0, duration: 0.24, stagger: 0.03, ease: "power2.out", delay: 0.04 }
+      );
+    },
+    { dependencies: [isOpen], scope: menuRef }
+  );
+
+  useGSAP(
+    () => {
+      if (!isOpen || !modelListRef.current) {
+        return;
+      }
+
+      const modelRows = modelListRef.current.querySelectorAll<HTMLElement>("[data-model-row]");
+      gsap.fromTo(
+        modelRows,
+        { opacity: 0, y: 8, filter: "blur(5px)" },
+        { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.24, stagger: 0.018, ease: "power2.out" }
+      );
+    },
+    { dependencies: [activeProvider?.providerId, normalizedModelQuery, isOpen], scope: modelListRef }
+  );
+
+  useGSAP(
+    () => {
+      if (!settingsProviderId || !settingsPanelRef.current) {
+        return;
+      }
+
+      if (settingsOverlayRef.current) {
+        gsap.fromTo(
+          settingsOverlayRef.current,
+          { opacity: 0 },
+          { opacity: 1, duration: 0.24, ease: "power2.out" }
+        );
+      }
+
+      gsap.fromTo(
+        settingsPanelRef.current,
+        { opacity: 0, y: 22, scale: 0.97, filter: "blur(8px)" },
+        { opacity: 1, y: 0, scale: 1, filter: "blur(0px)", duration: 0.34, ease: "back.out(1.4)", delay: 0.04 }
+      );
+
+      const fields = settingsPanelRef.current.querySelectorAll<HTMLElement>("[data-settings-field]");
+      gsap.fromTo(
+        fields,
+        { opacity: 0, y: 9 },
+        { opacity: 1, y: 0, duration: 0.24, stagger: 0.04, ease: "power2.out", delay: 0.1 }
+      );
+    },
+    { dependencies: [settingsProviderId], scope: menuRef }
+  );
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) {
+        return;
+      }
+      if (!menuRef.current?.contains(target)) {
+        setIsOpen(false);
+        setProviderSearchQuery("");
+        setSearchQuery("");
+        setHoveredProviderId(null);
+      }
+    };
+
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setIsOpen(false);
+        setProviderSearchQuery("");
+        setSearchQuery("");
+        setHoveredProviderId(null);
+      }
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [isOpen]);
+
+  return (
+    <div ref={menuRef} className="relative pointer-events-auto">
+      <button
+        type="button"
+        onClick={() => {
+          setProviderSearchQuery("");
+          setSearchQuery("");
+          setHoveredProviderId(null);
+          setProviderNow(Date.now());
+          setIsOpen((current) => {
+            const nextOpen = !current;
+            if (nextOpen && fallbackProviderId) {
+              setActiveProviderId(fallbackProviderId);
+            }
+            return nextOpen;
+          });
+        }}
+        className="buttery-bounce inline-flex h-9 min-w-[290px] max-w-[440px] cursor-pointer items-center justify-between gap-2 rounded-xl border border-white/14 bg-[linear-gradient(180deg,rgba(255,255,255,0.08),rgba(255,255,255,0.03))] px-3 text-[13px] font-medium text-white/84 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] transition-colors hover:bg-[linear-gradient(180deg,rgba(255,255,255,0.14),rgba(255,255,255,0.05))] hover:text-white"
+        aria-label="Choose model"
+        aria-expanded={isOpen}
+      >
+        <span className="truncate">
+          {selectedModelLabel ?? fallbackSelectionLabel}
+        </span>
+        <ChevronDown
+          className={cn("h-3.5 w-3.5 text-white/55 transition-transform duration-200", isOpen && "rotate-180")}
+        />
+      </button>
+
+      {isOpen && (
+        <div
+          ref={dropdownPanelRef}
+          className="absolute left-0 top-full z-50 mt-2 w-[620px] origin-top-left max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/12 bg-[#151517]/96 shadow-[0_22px_58px_rgba(0,0,0,0.58)] backdrop-blur-xl"
+        >
+          <div className="grid min-h-[386px] grid-cols-[262px_minmax(0,1fr)]">
+            <div className="flex min-h-0 flex-col border-r border-white/10 p-2.5">
+              <div className="mb-2 flex items-center gap-2 rounded-xl border border-white/12 bg-black/25 px-2.5 py-2">
+                <Search className="h-3.5 w-3.5 text-white/55" />
+                <input
+                  value={providerSearchQuery}
+                  onChange={(event) => setProviderSearchQuery(event.target.value)}
+                  placeholder="Search providers..."
+                  className="w-full bg-transparent text-[13px] text-white outline-none placeholder:text-white/36"
+                />
+              </div>
+
+              <div
+                className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+                onMouseLeave={() => setHoveredProviderId(null)}
+              >
+                {filteredProviderOptions.length === 0 ? (
+                  <p
+                    data-provider-row
+                    className="rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2.5 text-[12px] text-white/58"
+                  >
+                    No providers match your search.
+                  </p>
+                ) : (
+                  filteredProviderOptions.map((provider) => {
+                    const Icon =
+                      provider.providerId === "openai"
+                        ? Sparkles
+                        : provider.providerId === "claude"
+                          ? BrainCircuit
+                          : provider.providerId === "openrouter"
+                            ? Globe
+                            : Atom;
+                    const isVisibleProvider = provider.providerId === activeProvider?.providerId;
+                    const isPinnedProvider = provider.providerId === resolvedActiveProviderId;
+                    return (
+                      <div
+                        key={provider.providerId}
+                        data-provider-row
+                        onMouseEnter={() => {
+                          setHoveredProviderId(provider.providerId);
+                          setSearchQuery("");
+                        }}
+                        className={cn(
+                          "group flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-2.5 py-2 transition-[border-color,background-color,transform] duration-200",
+                          isVisibleProvider
+                            ? "border-[#f1b08a]/32 bg-[#f1b08a]/12"
+                            : "border-transparent bg-white/[0.02] hover:border-white/12 hover:bg-white/[0.06] hover:translate-x-[1px]"
+                        )}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveProviderId(provider.providerId);
+                            setHoveredProviderId(provider.providerId);
+                            setSearchQuery("");
+                          }}
+                          onFocus={() => setHoveredProviderId(provider.providerId)}
+                          className="flex min-w-0 flex-1 cursor-pointer items-center rounded-md text-left"
+                        >
+                          <span className="min-w-0">
+                            <span className="flex items-center gap-2 text-[12.5px] font-medium text-white/88">
+                              <Icon className="h-3.5 w-3.5 text-white/72" />
+                              <span className="truncate">{provider.providerLabel}</span>
+                            </span>
+                            <span
+                              className={cn(
+                                "mt-0.5 block truncate pl-[1.35rem] text-[10.5px]",
+                                provider.isActive
+                                  ? "text-emerald-200/72"
+                                  : provider.isExpired
+                                    ? "text-amber-200/70"
+                                    : "text-white/42"
+                              )}
+                            >
+                              {provider.statusLabel}
+                            </span>
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-label={`Configure ${provider.providerLabel} API key`}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            openProviderSettingsDialog(provider.providerId);
+                          }}
+                          className="buttery-bounce inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-white/12 bg-black/35 text-white/64 transition-colors hover:bg-white/[0.08] hover:text-white"
+                        >
+                          <Settings className="h-3.5 w-3.5" />
+                        </button>
+                        <ChevronDown
+                          className={cn(
+                            "h-3.5 w-3.5 -rotate-90 text-white/44 transition-colors",
+                            isVisibleProvider && "text-white/68",
+                            isPinnedProvider && "text-[#f7cfb3]"
+                          )}
+                        />
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            <div className="p-3">
+              {activeProvider ? (
+                <>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[13px] font-semibold text-white/92">{activeProvider.providerLabel}</p>
+                      <p className="text-[11px] text-white/48">{activeProvider.models.length} models available</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openProviderSettingsDialog(activeProvider.providerId)}
+                      className="buttery-bounce inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-white/12 bg-black/30 px-2.5 text-[11px] font-medium text-white/78 transition-colors hover:bg-white/[0.08] hover:text-white"
+                    >
+                      <Settings className="h-3.5 w-3.5" />
+                      API key
+                    </button>
+                  </div>
+
+                  {activeProvider.isActive ? (
+                    <>
+                      <div className="mb-2 flex items-center gap-2 rounded-lg border border-white/12 bg-black/25 px-2.5 py-2">
+                        <Search className="h-3.5 w-3.5 text-white/55" />
+                        <input
+                          value={searchQuery}
+                          onChange={(event) => setSearchQuery(event.target.value)}
+                          placeholder={`Search ${activeProvider.providerLabel.toLowerCase()} models...`}
+                          autoFocus
+                          className="w-full bg-transparent text-[13px] text-white outline-none placeholder:text-white/36"
+                        />
+                      </div>
+                      <div
+                        ref={modelListRef}
+                        className="max-h-[288px] overflow-y-auto rounded-xl border border-white/10 bg-black/20 p-2 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+                      >
+                        {filteredModels.length === 0 ? (
+                          <p
+                            data-model-row
+                            className="rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2.5 text-[12px] text-white/60"
+                          >
+                            No models match your search.
+                          </p>
+                        ) : (
+                          <div className="space-y-1">
+                            {filteredModels.map((modelId) => (
+                              <button
+                                data-model-row
+                                key={`${activeProvider.providerId}-${modelId}`}
+                                type="button"
+                                onClick={() => {
+                                  onSelectModel(activeProvider.providerId, modelId);
+                                  setIsOpen(false);
+                                  setProviderSearchQuery("");
+                                  setSearchQuery("");
+                                  setHoveredProviderId(null);
+                                }}
+                                className={cn(
+                                  "buttery-bounce flex w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-[13px] transition-[border-color,background-color,transform] duration-150",
+                                  effectiveSelectedModel === modelId && effectiveSelectedProviderId === activeProvider.providerId
+                                    ? "border-[#f1b08a]/35 bg-[#f1b08a]/14 text-[#f7cfb3]"
+                                    : "border-transparent text-white/82 hover:border-white/[0.1] hover:bg-white/[0.06] hover:text-white hover:translate-x-[1px]"
+                                )}
+                              >
+                                <span className="inline-flex h-3.5 w-3.5 items-center justify-center">
+                                  {effectiveSelectedModel === modelId &&
+                                  effectiveSelectedProviderId === activeProvider.providerId ? (
+                                    <Check className="h-3.5 w-3.5" />
+                                  ) : null}
+                                </span>
+                                <span className="truncate">{modelId}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="rounded-xl border border-white/10 bg-black/25 p-4">
+                      <p className="text-[12px] text-white/66">
+                        {activeProvider.isExpired
+                          ? "This provider key has expired. Update it to unlock models."
+                          : "No API key found for this provider. Add one to unlock model selection."}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => openProviderSettingsDialog(activeProvider.providerId)}
+                        className="buttery-bounce mt-3 inline-flex h-9 cursor-pointer items-center rounded-lg border border-white/12 bg-white/[0.06] px-3 text-[12px] font-medium text-white/82 transition-colors hover:bg-white/[0.12] hover:text-white"
+                      >
+                        Configure API key
+                      </button>
+                    </div>
+                  )}
+                </>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {settingsProviderId && (
+        <div
+          ref={settingsOverlayRef}
+          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/70 px-4 backdrop-blur-sm"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              closeProviderSettingsDialog();
+            }
+          }}
+        >
+          <div
+            ref={settingsPanelRef}
+            className="w-full max-w-[540px] rounded-2xl border border-white/12 bg-[#121214] p-5 shadow-[0_24px_64px_rgba(0,0,0,0.62)] sm:p-6"
+          >
+            <div data-settings-field className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[20px] font-semibold tracking-tight text-white/92">
+                  {API_PROVIDER_CATALOG.find((provider) => provider.id === settingsProviderId)?.label} API key
+                </p>
+                <p className="mt-1 text-[12.5px] leading-relaxed text-white/56">
+                  Store only a SHA-256 digest in secure storage with your selected expiration window.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeProviderSettingsDialog}
+                className="buttery-bounce inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-white/12 bg-white/[0.03] text-white/72 transition-colors hover:bg-white/[0.08] hover:text-white"
+                aria-label="Close provider key dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div data-settings-field className="mt-4">
+              <label className="relative block">
+                <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-white/38" />
+                <input
+                  type="password"
+                  value={settingsApiKey}
+                  onChange={(event) => setSettingsApiKey(event.target.value)}
+                  placeholder="Enter API key (leave blank to keep existing key digest)"
+                  className="h-11 w-full rounded-xl border border-white/10 bg-[#171717] pl-9 pr-3 text-[13px] text-white outline-none placeholder:text-white/32 focus:border-white/22"
+                />
+              </label>
+            </div>
+
+            <div data-settings-field className="mt-4">
+              <p className="mb-2 text-[12px] font-medium text-white/70">Key expiration</p>
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                {PROVIDER_API_KEY_EXPIRATION_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    onClick={() => setSettingsExpiration(option.value)}
+                    className={cn(
+                      "buttery-bounce inline-flex h-9 cursor-pointer items-center justify-center rounded-lg border px-2 text-[11px] font-medium transition-colors",
+                      settingsExpiration === option.value
+                        ? "border-[#f1b08a]/35 bg-[#f1b08a]/14 text-[#f7cfb3]"
+                        : "border-white/12 bg-white/[0.02] text-white/72 hover:bg-white/[0.08] hover:text-white"
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div data-settings-field className="mt-4 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2.5 text-[12px] text-white/60">
+              {formatProviderApiKeyExpiry(resolveProviderApiKeyExpiryTimestamp(settingsExpiration, providerNow))}
+            </div>
+
+            {settingsError && <p data-settings-field className="mt-3 text-[12px] text-red-200">{settingsError}</p>}
+
+            <div data-settings-field className="mt-5 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={handleClearProviderKey}
+                className="buttery-bounce inline-flex h-10 cursor-pointer items-center rounded-lg border border-white/12 px-3 text-[12px] font-medium text-white/72 transition-colors hover:bg-white/[0.08] hover:text-white"
+              >
+                Clear saved key
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={closeProviderSettingsDialog}
+                  className="buttery-bounce inline-flex h-10 cursor-pointer items-center rounded-lg border border-white/12 px-3 text-[12px] font-medium text-white/72 transition-colors hover:bg-white/[0.08] hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingProviderKey}
+                  onClick={() => void handleSaveProviderKey()}
+                  className={cn(
+                    "buttery-bounce inline-flex h-10 items-center rounded-lg px-3 text-[12px] font-semibold transition-colors",
+                    isSavingProviderKey
+                      ? "cursor-wait bg-white/20 text-white/70"
+                      : "cursor-pointer bg-white text-black hover:bg-[#ececec]"
+                  )}
+                >
+                  {isSavingProviderKey ? "Saving..." : "Save key"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ChatComposer({
   value,
   onChange,
   onSend,
-  modelGroups,
-  selectedModel,
-  onSelectModel,
   isSending,
   isHero,
 }: {
   value: string;
   onChange: (value: string) => void;
   onSend: () => void;
-  modelGroups: ComposerModelGroup[];
-  selectedModel: string | null;
-  onSelectModel: (modelId: string) => void;
   isSending: boolean;
   isHero: boolean;
 }) {
@@ -2133,18 +2955,6 @@ function ChatComposer({
   const composerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const maxTextareaHeight = 152;
-  const hasModelGroups = modelGroups.length > 0;
-  const selectedModelLabel = useMemo(() => {
-    if (!selectedModel) {
-      return null;
-    }
-    for (const group of modelGroups) {
-      if (group.models.includes(selectedModel)) {
-        return `${group.providerLabel} · ${selectedModel}`;
-      }
-    }
-    return null;
-  }, [modelGroups, selectedModel]);
 
   useEffect(() => {
     if (!textareaRef.current) return;
@@ -2199,82 +3009,21 @@ function ChatComposer({
         className="min-h-[40px] max-h-[152px] w-full resize-none bg-transparent text-[16px] leading-relaxed text-white placeholder:text-white/46 focus:outline-none [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
       />
 
-      <div className="mt-auto flex items-center justify-between pt-2.5">
+      <div className="mt-auto flex items-center justify-end pt-2.5">
         <button
           type="button"
-          className="buttery-bounce inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-white/62 transition-colors hover:bg-white/10 hover:text-white"
-          aria-label="Attach tool input"
+          onClick={onSend}
+          disabled={!value.trim() || isSending}
+          className={cn(
+            "buttery-bounce inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl transition-all",
+            value.trim() && !isSending
+              ? "bg-white text-black"
+              : "cursor-not-allowed bg-white/10 text-white/35"
+          )}
+          aria-label="Send message"
         >
-          <Plus className="h-4 w-4" />
+          {isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
         </button>
-
-        <div className="flex items-center gap-2">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                disabled={!hasModelGroups}
-                className={cn(
-                  "buttery-bounce inline-flex h-8 items-center gap-1.5 rounded-full border border-white/10 px-3 text-[12px] font-medium transition-colors",
-                  hasModelGroups
-                    ? "cursor-pointer text-white/72 hover:bg-white/10 hover:text-white"
-                    : "cursor-not-allowed text-white/38"
-                )}
-                aria-label="Choose model"
-              >
-                <span className="max-w-[220px] truncate">
-                  {selectedModelLabel ?? (hasModelGroups ? "Select model" : "Add API key in settings")}
-                </span>
-                <ChevronDown className="h-3.5 w-3.5 text-white/55" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              side="top"
-              sideOffset={8}
-              className="max-h-80 w-[320px] overflow-y-auto rounded-xl border border-white/12 bg-[#171717]/95 p-1.5 text-white shadow-[0_18px_46px_rgba(0,0,0,0.5)] backdrop-blur-xl"
-            >
-              {!hasModelGroups ? (
-                <p className="px-2.5 py-2 text-[12px] text-white/60">No provider configured in API Services.</p>
-              ) : (
-                modelGroups.map((group, index) => (
-                  <div key={group.providerId}>
-                    {index > 0 ? <DropdownMenuSeparator className="my-1 bg-white/10" /> : null}
-                    <DropdownMenuLabel className="px-2.5 py-1.5 text-[11px] uppercase tracking-[0.08em] text-white/45">
-                      {group.providerLabel}
-                    </DropdownMenuLabel>
-                    {group.models.map((modelId) => (
-                      <DropdownMenuItem
-                        key={`${group.providerId}-${modelId}`}
-                        onSelect={() => onSelectModel(modelId)}
-                        className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-2.5 py-2 text-[12px] text-white/82 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white"
-                      >
-                        <span className="mr-1.5 inline-flex h-3.5 w-3.5 items-center justify-center">
-                          {selectedModel === modelId ? <Check className="h-3.5 w-3.5 text-white" /> : null}
-                        </span>
-                        <span className="truncate">{modelId}</span>
-                      </DropdownMenuItem>
-                    ))}
-                  </div>
-                ))
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <button
-            type="button"
-            onClick={onSend}
-            disabled={!value.trim() || isSending}
-            className={cn(
-              "buttery-bounce inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl transition-all",
-              value.trim() && !isSending
-                ? "bg-white text-black"
-                : "cursor-not-allowed bg-white/10 text-white/35"
-            )}
-            aria-label="Send message"
-          >
-            {isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
-          </button>
-        </div>
       </div>
     </div>
   );
@@ -2315,6 +3064,8 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   const [renameDraftTitle, setRenameDraftTitle] = useState("");
   const [renameDialogError, setRenameDialogError] = useState<string | null>(null);
   const [isRenamingConversation, setIsRenamingConversation] = useState(false);
+  const [deleteDialogState, setDeleteDialogState] = useState<{ threadId: string; title: string } | null>(null);
+  const [deleteDialogError, setDeleteDialogError] = useState<string | null>(null);
   const [shareDialogState, setShareDialogState] = useState<{ threadId: string; title: string } | null>(null);
   const [shareExpirationOption, setShareExpirationOption] = useState<ShareExpirationOption>("7d");
   const [shareDialogError, setShareDialogError] = useState<string | null>(null);
@@ -2333,7 +3084,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   const [feedbackDialogError, setFeedbackDialogError] = useState<string | null>(null);
   const [feedbackDialogSuccessPriority, setFeedbackDialogSuccessPriority] = useState<FeedbackPriority | null>(null);
   const [isSubmittingFeedback, setIsSubmittingFeedback] = useState(false);
-  const [composerModelGroups, setComposerModelGroups] = useState<ComposerModelGroup[]>([]);
+  const [apiServicesPayload, setApiServicesPayload] = useState<ApiServicesStoragePayload | null>(null);
   const [selectedComposerModel, setSelectedComposerModel] = useState<string | null>(null);
   const isSettingsView = activeView === "settings";
   const isFreshChat = isNewRoute && activeThreadId === null && !isLoadingMessages && !isSending;
@@ -2355,6 +3106,26 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   }, [isSending, messages]);
   const activeStreamingAssistantId = activeStreamingAssistantMessage?.id ?? null;
   const showThinkingLoader = isSending && (activeStreamingAssistantMessage?.text.length ?? 0) === 0;
+  const effectiveComposerModel = useMemo(() => {
+    if (selectedComposerModel) {
+      return selectedComposerModel;
+    }
+
+    const groups = buildComposerModelGroupsFromPayload(apiServicesPayload);
+    const preferredProviderId = readSelectedProviderFromSession();
+    if (preferredProviderId) {
+      const preferredGroup = groups.find((group) => group.providerId === preferredProviderId);
+      if (preferredGroup?.models[0]) {
+        return preferredGroup.models[0];
+      }
+    }
+
+    if (groups[0]?.models[0]) {
+      return groups[0].models[0];
+    }
+
+    return API_PROVIDER_CATALOG[0]?.models[0] ?? null;
+  }, [apiServicesPayload, selectedComposerModel]);
 
   const syncScrollToBottomVisibility = useCallback(() => {
     const viewport = viewportRef.current;
@@ -2384,6 +3155,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
     () => new Set<string>(pendingConversationIds),
     [pendingConversationIds]
   );
+  const isDeleteDialogPending = deleteDialogState ? pendingConversationIdSet.has(deleteDialogState.threadId) : false;
 
   const conversations = useMemo<SidebarConversation[]>(() => {
     const pinnedSet = new Set<string>(pinnedThreadIds);
@@ -2449,17 +3221,24 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
     setPinnedThreadIds(readPinnedThreadIdsFromStorage());
   }, []);
 
-  const syncComposerModelGroups = useCallback(() => {
-    const payload = readApiServicesStorage();
+  const collapseSidebarForDialog = useCallback(() => {
+    setIsSidebarExpanded(false);
+  }, []);
+
+  const applyComposerSelectionFromPayload = useCallback((payload: ApiServicesStoragePayload | null) => {
     const groups = buildComposerModelGroupsFromPayload(payload);
-    setComposerModelGroups(groups);
+    const sessionSelectedModel = readSelectedModelFromSession();
+    const sessionSelectedProvider = readSelectedProviderFromSession();
+
     setSelectedComposerModel((current) => {
+      if (sessionSelectedModel && groups.some((group) => group.models.includes(sessionSelectedModel))) {
+        return sessionSelectedModel;
+      }
       if (current && groups.some((group) => group.models.includes(current))) {
         return current;
       }
-      const preferredProviderId = payload?.preferredProvider;
-      if (preferredProviderId) {
-        const preferredGroup = groups.find((group) => group.providerId === preferredProviderId);
+      if (sessionSelectedProvider) {
+        const preferredGroup = groups.find((group) => group.providerId === sessionSelectedProvider);
         if (preferredGroup?.models[0]) {
           return preferredGroup.models[0];
         }
@@ -2468,16 +3247,91 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
     });
   }, []);
 
+  const syncComposerModelGroups = useCallback(async () => {
+    try {
+      const response = await fetch("/api/user/api-services", { cache: "no-store" });
+      if (!response.ok) {
+        if (response.status === 401) {
+          setApiServicesPayload(null);
+          applyComposerSelectionFromPayload(null);
+          return;
+        }
+        throw new Error(`Unable to load API services (${response.status}).`);
+      }
+      const payload = (await readJsonResponse<ApiServicesStoragePayload>(response)) ?? null;
+      setApiServicesPayload(payload);
+      applyComposerSelectionFromPayload(payload);
+    } catch {
+      setApiServicesPayload(null);
+      applyComposerSelectionFromPayload(null);
+    }
+  }, [applyComposerSelectionFromPayload]);
+
+  const handleSelectComposerModel = useCallback(
+    (providerId: ApiProviderId, modelId: string) => {
+      setSelectedComposerModel(modelId);
+      writeSelectedModelToSession(providerId, modelId);
+    },
+    []
+  );
+
+  const handleSaveProviderConfig = useCallback(
+    async (
+      providerId: ApiProviderId,
+      config: Pick<ApiProviderStoredConfig, "apiKeySha256" | "apiKeyExpiresAt">
+    ) => {
+      const response = await fetch("/api/user/api-services", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          providerId,
+          apiKeySha256: config.apiKeySha256,
+          apiKeyExpiresAt: config.apiKeyExpiresAt ?? null,
+        }),
+      });
+      if (!response.ok) {
+        const payload = await readJsonResponse<{ error?: string }>(response);
+        throw new Error(payload?.error ?? "Failed to save provider configuration.");
+      }
+      const payload = (await readJsonResponse<ApiServicesStoragePayload>(response)) ?? null;
+      setApiServicesPayload(payload);
+      applyComposerSelectionFromPayload(payload);
+    },
+    [applyComposerSelectionFromPayload]
+  );
+
+  const handleClearProviderConfig = useCallback(
+    async (providerId: ApiProviderId) => {
+      const response = await fetch("/api/user/api-services", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerId }),
+      });
+      if (!response.ok) {
+        const payload = await readJsonResponse<{ error?: string }>(response);
+        throw new Error(payload?.error ?? "Failed to clear provider configuration.");
+      }
+      const payload = (await readJsonResponse<ApiServicesStoragePayload>(response)) ?? null;
+      setApiServicesPayload(payload);
+      applyComposerSelectionFromPayload(payload);
+    },
+    [applyComposerSelectionFromPayload]
+  );
+
   useEffect(() => {
-    syncComposerModelGroups();
+    void syncComposerModelGroups();
     const handleStorageChange = (event: StorageEvent) => {
-      if (event.key && event.key !== API_SERVICES_STORAGE_KEY) {
+      if (
+        event.key &&
+        event.key !== SESSION_SELECTED_MODEL_KEY &&
+        event.key !== SESSION_SELECTED_PROVIDER_KEY
+      ) {
         return;
       }
-      syncComposerModelGroups();
+      void syncComposerModelGroups();
     };
     const handleWindowFocus = () => {
-      syncComposerModelGroups();
+      void syncComposerModelGroups();
     };
     window.addEventListener("storage", handleStorageChange);
     window.addEventListener("focus", handleWindowFocus);
@@ -2775,7 +3629,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       }
       setActiveThreadId(null);
       setMessages([]);
-      router.replace("/new");
+      router.replace("/chat");
       return;
     }
 
@@ -2868,10 +3722,11 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       return;
     }
 
+    collapseSidebarForDialog();
     setRenameDialogState({ threadId, currentTitle });
     setRenameDraftTitle(currentTitle);
     setRenameDialogError(null);
-  }, []);
+  }, [collapseSidebarForDialog]);
 
   const handleSubmitRenameConversation = useCallback(async () => {
     if (!renameDialogState || isRenamingConversation) {
@@ -2957,13 +3812,31 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       return;
     }
 
+    collapseSidebarForDialog();
     setShareDialogState({ threadId, title });
     setShareDialogError(null);
     setShareExpirationOption("7d");
     setGeneratedShareLink(null);
     setGeneratedShareExpiresAt(null);
     setIsShareLinkCopied(false);
-  }, []);
+  }, [collapseSidebarForDialog]);
+
+  const handleOpenDeleteConversation = useCallback((threadId: string, title: string) => {
+    if (!threadId || pendingConversationIdsRef.current.has(threadId)) {
+      return;
+    }
+    collapseSidebarForDialog();
+    setDeleteDialogState({ threadId, title });
+    setDeleteDialogError(null);
+  }, [collapseSidebarForDialog]);
+
+  const handleCloseDeleteDialog = useCallback(() => {
+    if (!deleteDialogState || pendingConversationIdsRef.current.has(deleteDialogState.threadId)) {
+      return;
+    }
+    setDeleteDialogState(null);
+    setDeleteDialogError(null);
+  }, [deleteDialogState]);
 
   const handleCreateShareLink = useCallback(async () => {
     if (!shareDialogState || isCreatingShareLink) {
@@ -3037,13 +3910,14 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   }, []);
 
   const handleOpenFeedbackDialog = useCallback(() => {
+    collapseSidebarForDialog();
     setActiveView("chat");
     setFeedbackDialogError(null);
     if (feedbackDialogSuccessPriority) {
       resetFeedbackDialogForm();
     }
     setIsFeedbackDialogOpen(true);
-  }, [feedbackDialogSuccessPriority, resetFeedbackDialogForm]);
+  }, [collapseSidebarForDialog, feedbackDialogSuccessPriority, resetFeedbackDialogForm]);
 
   const handleCloseFeedbackDialog = useCallback(() => {
     if (isSubmittingFeedback) {
@@ -3117,78 +3991,79 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
     isSubmittingFeedback,
   ]);
 
-  const handleDeleteConversation = useCallback(
-    async (threadId: string, title: string) => {
-      if (!threadId || !startConversationAction(threadId)) {
-        return;
+  const handleConfirmDeleteConversation = useCallback(async () => {
+    if (!deleteDialogState) {
+      return;
+    }
+
+    const { threadId } = deleteDialogState;
+    if (!startConversationAction(threadId)) {
+      return;
+    }
+
+    const isDeletingActiveConversation = threadId === activeThreadId;
+    if (isDeletingActiveConversation && (isSending || isStreamingRef.current)) {
+      const message = "Please wait until the current response finishes before deleting this chat.";
+      setErrorMessage(message);
+      setDeleteDialogError(message);
+      finishConversationAction(threadId);
+      return;
+    }
+
+    try {
+      setErrorMessage(null);
+      setDeleteDialogError(null);
+      const response = await fetch("/api/chat/threads", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ threadId }),
+      });
+      const payload = await readJsonResponse<{ error?: string }>(response);
+      if (!response.ok) {
+        throw new Error(payload?.error ?? "Unable to delete chat.");
       }
 
-      const shouldDelete = window.confirm(
-        `Delete "${title || "this chat"}"? This will permanently remove the chat and all messages.`
-      );
-      if (!shouldDelete) {
-        finishConversationAction(threadId);
-        return;
-      }
+      setThreads((current) => current.filter((thread) => thread.id !== threadId));
+      setPinnedThreadIds((current) => current.filter((id) => id !== threadId));
+      messagesCacheRef.current.delete(threadId);
+      sharedChatStore.messagesCache.delete(threadId);
 
-      const isDeletingActiveConversation = threadId === activeThreadId;
-      if (isDeletingActiveConversation && (isSending || isStreamingRef.current)) {
-        setErrorMessage("Please wait until the current response finishes before deleting this chat.");
-        finishConversationAction(threadId);
-        return;
-      }
-
-      try {
-        setErrorMessage(null);
-        const response = await fetch("/api/chat/threads", {
-          method: "DELETE",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ threadId }),
+      const cachedThreads = threadsCacheRef.current;
+      if (cachedThreads) {
+        setThreadsCache({
+          data: cachedThreads.data.filter((thread) => thread.id !== threadId),
+          fetchedAt: Date.now(),
+          etag: null,
         });
-        const payload = await readJsonResponse<{ error?: string }>(response);
-        if (!response.ok) {
-          throw new Error(payload?.error ?? "Unable to delete chat.");
-        }
-
-        setThreads((current) => current.filter((thread) => thread.id !== threadId));
-        setPinnedThreadIds((current) => current.filter((id) => id !== threadId));
-        messagesCacheRef.current.delete(threadId);
-        sharedChatStore.messagesCache.delete(threadId);
-
-        const cachedThreads = threadsCacheRef.current;
-        if (cachedThreads) {
-          setThreadsCache({
-            data: cachedThreads.data.filter((thread) => thread.id !== threadId),
-            fetchedAt: Date.now(),
-            etag: null,
-          });
-        }
-        setLastThreadsRefreshAt(Date.now());
-
-        if (isDeletingActiveConversation) {
-          setActiveView("chat");
-          setActiveThreadId(null);
-          setMessages([]);
-          setShowScrollToBottom(false);
-          setHeroCopy((current) => pickRandomHeroCopy(current.id));
-          router.replace("/new");
-        }
-      } catch (error) {
-        setErrorMessage(error instanceof Error ? error.message : "Unable to delete chat.");
-      } finally {
-        finishConversationAction(threadId);
       }
-    },
-    [
-      activeThreadId,
-      finishConversationAction,
-      isSending,
-      router,
-      setLastThreadsRefreshAt,
-      setThreadsCache,
-      startConversationAction,
-    ]
-  );
+      setLastThreadsRefreshAt(Date.now());
+      setDeleteDialogState(null);
+
+      if (isDeletingActiveConversation) {
+        setActiveView("chat");
+        setActiveThreadId(null);
+        setMessages([]);
+        setShowScrollToBottom(false);
+        setHeroCopy((current) => pickRandomHeroCopy(current.id));
+        router.replace("/chat");
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unable to delete chat.";
+      setErrorMessage(message);
+      setDeleteDialogError(message);
+    } finally {
+      finishConversationAction(threadId);
+    }
+  }, [
+    activeThreadId,
+    deleteDialogState,
+    finishConversationAction,
+    isSending,
+    router,
+    setLastThreadsRefreshAt,
+    setThreadsCache,
+    startConversationAction,
+  ]);
 
   const handleSend = useCallback(async () => {
     const content = draft.trim();
@@ -3211,6 +4086,24 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       { id: optimisticAssistantId, role: "assistant", text: "", createdAt: now + 1 },
     ]);
 
+    if (activeThreadId) {
+      setThreads((current) => {
+        const existing = current.find((thread) => thread.id === activeThreadId);
+        if (!existing) {
+          return current;
+        }
+
+        const updatedAt = Date.now();
+        const updatedThread: ThreadRecord = {
+          ...existing,
+          updatedAt,
+          lastMessageAt: updatedAt,
+        };
+
+        return [updatedThread, ...current.filter((thread) => thread.id !== activeThreadId)];
+      });
+    }
+
     let resolvedThreadId = activeThreadId;
     let streamedText = "";
     let hasNavigatedToCreatedThread = false;
@@ -3222,7 +4115,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         body: JSON.stringify({
           threadId: activeThreadId ?? undefined,
           message: content,
-          model: selectedComposerModel ?? undefined,
+          model: effectiveComposerModel ?? undefined,
         }),
       });
 
@@ -3236,9 +4129,29 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
 
       await parseStream(response, (event) => {
         if (event.type === "thread_created" && event.threadId) {
-          resolvedThreadId = event.threadId;
-          setActiveThreadId(event.threadId);
-          router.replace(`/chat/${encodeChatIdHash(event.threadId)}`);
+          const createdThreadId = event.threadId;
+          resolvedThreadId = createdThreadId;
+          const optimisticTimestamp = Date.now();
+          const optimisticTitle = normalizeThreadTitleInput(content) || "New chat";
+          setThreads((current) => {
+            const existing = current.find((thread) => thread.id === createdThreadId);
+            const nextThread: ThreadRecord = existing
+              ? {
+                  ...existing,
+                  updatedAt: optimisticTimestamp,
+                  lastMessageAt: optimisticTimestamp,
+                }
+              : {
+                  id: createdThreadId,
+                  title: optimisticTitle,
+                  createdAt: optimisticTimestamp,
+                  updatedAt: optimisticTimestamp,
+                  lastMessageAt: optimisticTimestamp,
+                };
+            return [nextThread, ...current.filter((thread) => thread.id !== createdThreadId)];
+          });
+          setActiveThreadId(createdThreadId);
+          router.replace(buildChatThreadRoute(createdThreadId));
           hasNavigatedToCreatedThread = true;
           return;
         }
@@ -3260,17 +4173,17 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
 
       if (resolvedThreadId) {
         if (isNewRoute && !hasNavigatedToCreatedThread) {
-          router.replace(`/chat/${encodeChatIdHash(resolvedThreadId)}`);
+          router.replace(buildChatThreadRoute(resolvedThreadId));
         }
-        await loadThreads({ preferredThreadId: resolvedThreadId, force: true });
+        await loadThreads({ preferredThreadId: resolvedThreadId, force: true, silent: true });
       } else {
-        await loadThreads({ force: true });
+        await loadThreads({ force: true, silent: true });
       }
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Unable to send message.");
 
       if (resolvedThreadId) {
-        await loadThreads({ preferredThreadId: resolvedThreadId, force: true });
+        await loadThreads({ preferredThreadId: resolvedThreadId, force: true, silent: true });
       } else {
         setMessages((current) =>
           current.filter(
@@ -3282,7 +4195,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       isStreamingRef.current = false;
       setIsSending(false);
     }
-  }, [activeThreadId, draft, isNewRoute, isSending, loadThreads, router, selectedComposerModel]);
+  }, [activeThreadId, draft, effectiveComposerModel, isNewRoute, isSending, loadThreads, router]);
 
   useGSAP(
     () => {
@@ -3348,7 +4261,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
           handleOpenShareConversation(id, title);
         }}
         onDeleteConversation={(id, title) => {
-          void handleDeleteConversation(id, title);
+          handleOpenDeleteConversation(id, title);
         }}
         onOpenFeedback={handleOpenFeedbackDialog}
         onSelectConversation={(id) => {
@@ -3360,7 +4273,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
           setIsLoadingMessages(true);
           setMessages([]);
           setActiveThreadId(id);
-          router.push(`/chat/${encodeChatIdHash(id)}`);
+          router.push(buildChatThreadRoute(id));
         }}
         onNewChat={() => {
           if (isSending) return;
@@ -3370,17 +4283,31 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
           setMessages([]);
           setHeroCopy((current) => pickRandomHeroCopy(current.id));
           if (!isNewRoute) {
-            router.push("/new");
+            router.push("/chat");
           }
         }}
       />
 
       <main className="relative flex-1 min-h-0 min-w-0 overflow-hidden bg-[#0a0a0a]">
         <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center px-4 py-5 sm:px-6">
-          <span className="text-[17px] font-semibold uppercase tracking-[0.12em] text-white/80">Kora AI</span>
+          <div className="pointer-events-auto flex items-center">
+            <HeaderModelPicker
+              selectedModel={selectedComposerModel}
+              apiServicesPayload={apiServicesPayload}
+              onSelectModel={handleSelectComposerModel}
+              onSaveProviderConfig={handleSaveProviderConfig}
+              onClearProviderConfig={handleClearProviderConfig}
+              onOpenProviderDialog={collapseSidebarForDialog}
+            />
+          </div>
         </div>
 
-        <div className="flex h-full min-h-0 flex-col px-2 pb-0 pt-14 sm:px-4 sm:pt-16 lg:px-6">
+        <div
+          className={cn(
+            "flex h-full min-h-0 flex-col px-2 pb-0 pt-14 sm:px-4 sm:pt-16 lg:px-6",
+            isFreshChat && "justify-center"
+          )}
+        >
           {isSettingsView ? (
             <section
               ref={settingsViewportRef}
@@ -3395,17 +4322,20 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
             <>
               <section
                 ref={viewportRef}
-                className="flex-1 min-h-0 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+                className={cn(
+                  "[scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden",
+                  isFreshChat ? "flex-none overflow-visible" : "flex-1 min-h-0 overflow-y-auto"
+                )}
               >
             <div
               className={cn(
-                "mx-auto w-full px-2 pt-8 sm:px-4",
+                "mx-auto w-full px-2 sm:px-4",
                 chatWidthClass,
-                isFreshChat ? "pb-[24vh] sm:pb-[26vh]" : "pb-10"
+                isFreshChat ? "pb-2 pt-2 sm:pb-3 sm:pt-3" : "pb-10 pt-8"
               )}
             >
               {isFreshChat ? (
-                <div className="chat-row pt-[7vh] text-center">
+                <div className="chat-row mb-4 text-center sm:mb-5">
                   <div className="relative mx-auto max-w-[760px]">
                     <div className="relative flex items-center justify-center mono-fade-up">
                       <p className="[font-family:var(--font-source-serif)] text-[clamp(2.1rem,5.2vw,4.1rem)] font-medium tracking-[-0.025em] text-white/88">
@@ -3484,9 +4414,8 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
 
           <div
             className={cn(
-              "composer-shell mx-auto w-full shrink-0 px-0 pt-1.5 transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:px-0",
-              composerWidthClass,
-              isFreshChat ? "-translate-y-[10vh] sm:-translate-y-[12vh]" : "translate-y-0"
+              "composer-shell mx-auto w-full shrink-0 px-0 pt-1.5 transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:px-0 translate-y-0",
+              composerWidthClass
             )}
             style={{ paddingBottom: "max(env(safe-area-inset-bottom), 0.8rem)" }}
           >
@@ -3499,9 +4428,6 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
               value={draft}
               onChange={setDraft}
               onSend={() => void handleSend()}
-              modelGroups={composerModelGroups}
-              selectedModel={selectedComposerModel}
-              onSelectModel={setSelectedComposerModel}
               isSending={isSending}
               isHero={isFreshChat}
             />
@@ -3758,6 +4684,52 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {deleteDialogState && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 px-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-white/12 bg-[#131315] p-5 shadow-[0_22px_60px_rgba(0,0,0,0.5)]">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-[17px] font-semibold text-white">Delete chat</h2>
+                <p className="mt-1 text-[12.5px] text-white/58">
+                  Are you sure you want to delete this chat? This action cannot be undone.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseDeleteDialog}
+                disabled={isDeleteDialogPending}
+                className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border border-white/10 text-white/60 transition-colors hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                aria-label="Close delete dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {deleteDialogError ? <p className="mt-3 text-[12px] text-red-200">{deleteDialogError}</p> : null}
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={handleCloseDeleteDialog}
+                disabled={isDeleteDialogPending}
+                className="cursor-pointer rounded-lg border border-white/12 bg-white/[0.03] px-3 py-2 text-[12px] font-medium text-white/75 transition-colors hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmDeleteConversation()}
+                disabled={isDeleteDialogPending}
+                className="inline-flex min-w-[130px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-red-500/35 bg-red-500/15 px-3 py-2 text-[12px] font-semibold text-red-100 transition-colors hover:bg-red-500/24 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isDeleteDialogPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                {isDeleteDialogPending ? "Deleting..." : "Delete chat"}
+              </button>
+            </div>
           </div>
         </div>
       )}

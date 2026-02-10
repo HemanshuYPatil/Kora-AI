@@ -83,23 +83,27 @@ export const authOptions: AuthOptions = {
   callbacks: {
     async signIn({ user, account }) {
       if (account?.provider === "github") {
-        const email = user.email?.trim().toLowerCase();
-        const providerAccountId = account.providerAccountId;
+        try {
+          const email = user.email?.trim().toLowerCase();
+          const providerAccountId = account.providerAccountId;
+          if (!email || !providerAccountId) {
+            return false;
+          }
 
-        if (!email || !providerAccountId) {
+          const ensuredUser = await upsertOAuthUser({
+            provider: "github",
+            providerAccountId,
+            email,
+            name: user.name,
+            image: user.image,
+          });
+
+          user.id = ensuredUser.userId;
+          user.email = ensuredUser.email;
+        } catch (error) {
+          console.error("OAuth sign-in failed.", error);
           return false;
         }
-
-        const ensuredUser = await upsertOAuthUser({
-          provider: "github",
-          providerAccountId,
-          email,
-          name: user.name,
-          image: user.image,
-        });
-
-        user.id = ensuredUser.userId;
-        user.email = ensuredUser.email;
       }
 
       return true;

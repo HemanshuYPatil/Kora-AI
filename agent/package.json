@@ -1,0 +1,20 @@
+{
+  "name": "@kora/agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pretrained-model tool-calling runtime for Kora",
+  "scripts": {
+    "dev": "node dist/index.js",
+    "dev:ts": "tsx src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js --serve",
+    "ask": "node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@types/node": "^20.19.32",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3"
+  },
+  "packageManager": "pnpm@10.28.2"
+}

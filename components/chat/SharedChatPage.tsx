@@ -694,7 +694,7 @@ export default function SharedChatPage({ shareToken }: { shareToken: string }) {
                 {isCopied ? "Copied" : "Copy Link"}
               </button>
               <Link
-                href="/new"
+                href="/chat"
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.04] px-3 py-2 text-[12px] font-medium text-white/85 transition-colors hover:bg-white/[0.08]"
               >
                 Open Kora
@@ -724,7 +724,7 @@ export default function SharedChatPage({ shareToken }: { shareToken: string }) {
             <div className="flex h-full min-h-[280px] flex-col items-center justify-center gap-3 text-center">
               <p className="max-w-[420px] text-sm text-red-200/90">{error}</p>
               <Link
-                href="/new"
+                href="/chat"
                 className="inline-flex cursor-pointer items-center rounded-lg border border-white/12 bg-white/[0.04] px-3 py-2 text-[12px] font-medium text-white/85 transition-colors hover:bg-white/[0.08]"
               >
                 Go to Kora

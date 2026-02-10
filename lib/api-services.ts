@@ -1,18 +1,13 @@
-export type ApiProviderId = "openai" | "claude" | "gemini";
+export type ApiProviderId = "openai" | "claude" | "openrouter" | "gemini";
 
 export type ApiProviderStoredConfig = {
   apiKeySha256?: string;
-  selectedModel?: string;
-  customModel?: string;
+  apiKeyExpiresAt?: number | null;
 };
 
 export type ApiServicesStoragePayload = {
-  usePersonalApiService?: boolean;
-  preferredProvider?: ApiProviderId | "";
   providers?: Partial<Record<ApiProviderId, ApiProviderStoredConfig>>;
 };
-
-export const API_SERVICES_STORAGE_KEY = "kora.settings.api-services.v1";
 
 export const API_PROVIDER_CATALOG: ReadonlyArray<{
   id: ApiProviderId;
@@ -54,6 +49,20 @@ export const API_PROVIDER_CATALOG: ReadonlyArray<{
     ],
   },
   {
+    id: "openrouter",
+    label: "OpenRouter",
+    models: [
+      "openrouter/auto",
+      "openai/gpt-5",
+      "anthropic/claude-sonnet-4.5",
+      "google/gemini-2.5-pro",
+      "meta-llama/llama-3.3-70b-instruct",
+      "qwen/qwen3-coder",
+      "deepseek/deepseek-chat-v3.1",
+      "z-ai/glm-4.5-air:free",
+    ],
+  },
+  {
     id: "gemini",
     label: "Gemini (Google)",
     models: [
@@ -72,17 +81,6 @@ export const API_PROVIDER_CATALOG: ReadonlyArray<{
 
 export function getDefaultModelForProvider(providerId: ApiProviderId) {
   return API_PROVIDER_CATALOG.find((provider) => provider.id === providerId)?.models[0] ?? "";
-}
-
-export function readApiServicesStorage(): ApiServicesStoragePayload | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(API_SERVICES_STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as ApiServicesStoragePayload;
-  } catch {
-    return null;
-  }
 }
 
 export function getConfiguredProviderIds(payload: ApiServicesStoragePayload | null): ApiProviderId[] {

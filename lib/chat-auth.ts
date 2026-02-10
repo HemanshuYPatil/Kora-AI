@@ -26,12 +26,5 @@ export async function getAuthenticatedChatUser() {
     };
   }
 
-  if (sessionUser?.id) {
-    return {
-      userId: sessionUser.id,
-      email: email ?? "",
-    };
-  }
-
   return null;
 }

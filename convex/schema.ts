@@ -48,6 +48,12 @@ export default defineSchema({
     email: v.string(),
     passwordHash: v.optional(v.string()),
     name: v.optional(v.string()),
+    preferredName: v.optional(v.string()),
+    workFunction: v.optional(v.string()),
+    responsePreference: v.optional(v.string()),
+    notifyOnCompletion: v.optional(v.boolean()),
+    marketingEmails: v.optional(v.boolean()),
+    productUpdates: v.optional(v.boolean()),
     image: v.optional(v.string()),
     provider: v.union(v.literal("credentials"), v.literal("github")),
     providerAccountId: v.optional(v.string()),
@@ -55,6 +61,7 @@ export default defineSchema({
     updatedAt: v.number(),
     lastLoginAt: v.optional(v.number()),
     emailVerified: v.optional(v.number()),
+    deletedAt: v.optional(v.number()),
   })
     .index("by_email", ["email"])
     .index("by_provider_account", ["provider", "providerAccountId"]),
@@ -69,6 +76,16 @@ export default defineSchema({
   })
     .index("by_session_token_hash", ["sessionTokenHash"])
     .index("by_user_id", ["userId"]),
+  userApiProviderKeys: defineTable({
+    userId: v.id("authUsers"),
+    providerId: v.union(v.literal("openai"), v.literal("claude"), v.literal("openrouter"), v.literal("gemini")),
+    apiKeySha256: v.string(),
+    apiKeyExpiresAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_user_provider", ["userId", "providerId"])
+    .index("by_user_updated", ["userId", "updatedAt"]),
   chatThreads: defineTable({
     userId: v.id("authUsers"),
     titleCiphertext: v.string(),
