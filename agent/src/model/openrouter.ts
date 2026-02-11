@@ -28,6 +28,30 @@ function normalizeContent(content: unknown): string {
   if (typeof content === "string") {
     return content;
   }
+
+  if (Array.isArray(content)) {
+    const parts = content
+      .map((item) => {
+        if (typeof item === "string") {
+          return item;
+        }
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          return "";
+        }
+
+        const record = item as Record<string, unknown>;
+        if (typeof record.text === "string") {
+          return record.text;
+        }
+        if (typeof record.content === "string") {
+          return record.content;
+        }
+        return "";
+      })
+      .filter(Boolean);
+    return parts.join("");
+  }
+
   return "";
 }
 

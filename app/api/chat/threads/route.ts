@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { decryptForUser, encryptForUser, buildThreadTitleAad } from "@/lib/chat-crypto";
 import { getAuthenticatedChatUser } from "@/lib/chat-auth";
+import { toRouteErrorResponse } from "@/lib/api-error-response";
 import {
+  deleteAllChatThreadsForUser,
   deleteChatThread,
   getChatThread,
   listChatThreads,
@@ -91,7 +93,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ threads: payload }, { status: 200 });
   } catch (error) {
     console.error("GET /api/chat/threads failed", error);
-    return NextResponse.json({ error: "Failed to load chats." }, { status: 500 });
+    return toRouteErrorResponse(error, "Failed to load chats.");
   }
 }
 
@@ -145,7 +147,7 @@ export async function PATCH(request: Request) {
     );
   } catch (error) {
     console.error("PATCH /api/chat/threads failed", error);
-    return NextResponse.json({ error: "Failed to rename chat." }, { status: 500 });
+    return toRouteErrorResponse(error, "Failed to rename chat.");
   }
 }
 
@@ -157,6 +159,11 @@ export async function DELETE(request: Request) {
     }
 
     const payload = await parseJsonBody(request);
+    if (payload?.all === true) {
+      const deleted = await deleteAllChatThreadsForUser(authUser.userId);
+      return NextResponse.json({ ok: true, ...deleted }, { status: 200 });
+    }
+
     if (!payload) {
       return NextResponse.json({ error: "Invalid request body." }, { status: 400 });
     }
@@ -179,6 +186,6 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ ok: true }, { status: 200 });
   } catch (error) {
     console.error("DELETE /api/chat/threads failed", error);
-    return NextResponse.json({ error: "Failed to delete chat." }, { status: 500 });
+    return toRouteErrorResponse(error, "Failed to delete chat.");
   }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ExternalLink, ShieldCheck, Clock4, Copy, Check } from "lucide-react";
 import hljs from "highlight.js/lib/core";
@@ -43,6 +43,8 @@ type SharedChatPayload = {
 
 type AssistantContentBlock =
   | { id: string; kind: "paragraph"; text: string }
+  | { id: string; kind: "heading"; text: string; level: number }
+  | { id: string; kind: "link"; url: string }
   | { id: string; kind: "unordered-list"; items: string[] }
   | { id: string; kind: "ordered-list"; items: string[]; start: number }
   | { id: string; kind: "table"; headers: string[]; rows: string[][] }
@@ -52,9 +54,13 @@ type WorkingListBlock =
   | { kind: "unordered-list"; items: string[] }
   | { kind: "ordered-list"; items: string[]; start: number };
 
+type LinkLineSegment = { kind: "paragraph"; text: string } | { kind: "link"; url: string };
+
 const orderedListLinePattern = /^\s*(\d+)[.)]\s+(.+)$/;
 const unorderedListLinePattern = /^\s*(?:[-*\u2022])\s+(.+)$/;
 const listContinuationLinePattern = /^\s{2,}(.+)$/;
+const markdownHeadingLinePattern = /^\s{0,3}(#{1,6})\s*(\S.*)$/;
+const inlineUrlTokenPattern = /https?:\/\/[^\s<>"'`]+/gi;
 const markdownTableSeparatorCellPattern = /^:?-{3,}:?$/;
 const fencedCodeLinePattern = /^```([\w+-]+)?\s*$/;
 const codeLanguageAliases: Record<string, string> = {
@@ -138,6 +144,43 @@ function parseMarkdownTableFromLines(lines: string[]): { headers: string[]; rows
   }
 
   return { headers, rows };
+}
+
+function splitLineIntoLinkSegments(line: string): LinkLineSegment[] {
+  const segments: LinkLineSegment[] = [];
+  let cursor = 0;
+  let punctuationCarry = "";
+
+  for (const match of line.matchAll(inlineUrlTokenPattern)) {
+    const matchedText = match[0];
+    const startIndex = match.index ?? -1;
+    if (!matchedText || startIndex < 0) {
+      continue;
+    }
+
+    const beforeText = `${punctuationCarry}${line.slice(cursor, startIndex)}`.trim();
+    punctuationCarry = "";
+    if (beforeText) {
+      segments.push({ kind: "paragraph", text: beforeText });
+    }
+
+    const cleanedUrl = matchedText.replace(/[),.;!?]+$/g, "");
+    if (cleanedUrl) {
+      segments.push({ kind: "link", url: cleanedUrl });
+      punctuationCarry = matchedText.slice(cleanedUrl.length);
+    } else {
+      punctuationCarry = matchedText;
+    }
+
+    cursor = startIndex + matchedText.length;
+  }
+
+  const trailingText = `${punctuationCarry}${line.slice(cursor)}`.trim();
+  if (trailingText) {
+    segments.push({ kind: "paragraph", text: trailingText });
+  }
+
+  return segments;
 }
 
 function registerHighlightLanguages() {
@@ -324,6 +367,23 @@ function parseAssistantContent(text: string): AssistantContentBlock[] {
       continue;
     }
 
+    const headingMatch = trimmed.match(markdownHeadingLinePattern);
+    if (headingMatch) {
+      const headingMarker = headingMatch[1];
+      const headingText = headingMatch[2]?.trim();
+      if (headingMarker && headingText) {
+        flushParagraph();
+        flushList();
+        blocks.push({
+          id: `block-${blocks.length}`,
+          kind: "heading",
+          text: headingText,
+          level: Math.min(headingMarker.length, 6),
+        });
+        continue;
+      }
+    }
+
     const nextRawLine = lineIndex + 1 < lines.length ? lines[lineIndex + 1] : null;
     const nextLine = nextRawLine ? nextRawLine.replace(/\t/g, "    ") : null;
     const headerCells = line.includes("|") ? splitMarkdownTableCells(line) : [];
@@ -410,6 +470,29 @@ function parseAssistantContent(text: string): AssistantContentBlock[] {
       continue;
     }
 
+    const linkSegments = splitLineIntoLinkSegments(line);
+    if (linkSegments.some((segment) => segment.kind === "link")) {
+      flushParagraph();
+      flushList();
+
+      for (const segment of linkSegments) {
+        if (segment.kind === "link") {
+          blocks.push({
+            id: `block-${blocks.length}`,
+            kind: "link",
+            url: segment.url,
+          });
+        } else {
+          blocks.push({
+            id: `block-${blocks.length}`,
+            kind: "paragraph",
+            text: segment.text,
+          });
+        }
+      }
+      continue;
+    }
+
     flushList();
     paragraphLines.push(line);
   }
@@ -417,6 +500,165 @@ function parseAssistantContent(text: string): AssistantContentBlock[] {
   flushParagraph();
   flushList();
   return blocks;
+}
+
+function renderAssistantInlineText(text: string, keyPrefix: string): ReactNode[] {
+  const inlinePattern = /\*\*(.+?)\*\*|''(.+?)''|""(.+?)""|`([^`\n]+?)`|(https?:\/\/[^\s<>"'`]+)/g;
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  let tokenIndex = 0;
+
+  for (const match of text.matchAll(inlinePattern)) {
+    const fullMatch = match[0];
+    const start = match.index ?? -1;
+    if (!fullMatch || start < 0) {
+      continue;
+    }
+
+    if (start > cursor) {
+      nodes.push(text.slice(cursor, start));
+    }
+
+    const strongText = match[1]?.trim();
+    if (strongText) {
+      nodes.push(
+        <strong key={`${keyPrefix}-strong-${tokenIndex}`} className="assistant-inline-strong">
+          {strongText}
+        </strong>
+      );
+      cursor = start + fullMatch.length;
+      tokenIndex += 1;
+      continue;
+    }
+
+    const quoteText = match[2]?.trim();
+    if (quoteText) {
+      nodes.push(
+        <em key={`${keyPrefix}-quote-${tokenIndex}`} className="assistant-inline-quote">
+          {quoteText}
+        </em>
+      );
+      cursor = start + fullMatch.length;
+      tokenIndex += 1;
+      continue;
+    }
+
+    const doubleQuoteText = match[3]?.trim();
+    if (doubleQuoteText) {
+      nodes.push(
+        <em key={`${keyPrefix}-dquote-${tokenIndex}`} className="assistant-inline-quote">
+          {doubleQuoteText}
+        </em>
+      );
+      cursor = start + fullMatch.length;
+      tokenIndex += 1;
+      continue;
+    }
+
+    const inlineCodeText = match[4]?.trim();
+    if (inlineCodeText) {
+      nodes.push(
+        <code key={`${keyPrefix}-code-${tokenIndex}`} className="assistant-inline-code">
+          {inlineCodeText}
+        </code>
+      );
+      cursor = start + fullMatch.length;
+      tokenIndex += 1;
+      continue;
+    }
+
+    const rawUrlText = match[5]?.trim();
+    if (rawUrlText) {
+      const cleanedUrl = rawUrlText.replace(/[),.;!?]+$/g, "");
+      const trailingPunctuation = rawUrlText.slice(cleanedUrl.length);
+
+      if (cleanedUrl) {
+        nodes.push(
+          <span key={`${keyPrefix}-url-${tokenIndex}`} className="assistant-inline-link-chip">
+            <a
+              href={cleanedUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="assistant-inline-link"
+            >
+              {cleanedUrl}
+            </a>
+            <button
+              type="button"
+              className="assistant-inline-link-copy"
+              aria-label={`Copy URL ${cleanedUrl}`}
+              title="Copy URL"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+                  return;
+                }
+                void navigator.clipboard.writeText(cleanedUrl).catch(() => {});
+              }}
+            >
+              <Copy className="h-3 w-3" />
+            </button>
+          </span>
+        );
+
+        if (trailingPunctuation) {
+          nodes.push(trailingPunctuation);
+        }
+
+        cursor = start + fullMatch.length;
+        tokenIndex += 1;
+        continue;
+      }
+    }
+  }
+
+  if (cursor < text.length) {
+    nodes.push(text.slice(cursor));
+  }
+
+  return nodes.length > 0 ? nodes : [text];
+}
+
+function AssistantUrlBlock({ url }: { url: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = useCallback(() => {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      return;
+    }
+
+    void navigator.clipboard
+      .writeText(url)
+      .then(() => setCopied(true))
+      .catch(() => {});
+  }, [url]);
+
+  useEffect(() => {
+    if (!copied) {
+      return;
+    }
+
+    const timerId = window.setTimeout(() => setCopied(false), 1600);
+    return () => window.clearTimeout(timerId);
+  }, [copied]);
+
+  return (
+    <div className="assistant-url-block">
+      <a href={url} target="_blank" rel="noreferrer noopener" className="assistant-url-block-link">
+        {url}
+      </a>
+      <button
+        type="button"
+        onClick={handleCopy}
+        className="assistant-url-block-copy"
+        aria-label={copied ? "URL copied" : `Copy URL ${url}`}
+        title={copied ? "Copied" : "Copy URL"}
+      >
+        {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+      </button>
+    </div>
+  );
 }
 
 function AssistantCodeBlock({
@@ -497,9 +739,29 @@ function SharedMessageItem({ message }: { message: SharedMessage }) {
                 if (block.kind === "paragraph") {
                   return (
                     <p key={block.id} className="whitespace-pre-wrap break-words">
-                      {block.text}
+                      {renderAssistantInlineText(block.text, `${block.id}-paragraph`)}
                     </p>
                   );
+                }
+
+                if (block.kind === "heading") {
+                  return (
+                    <h3
+                      key={block.id}
+                      className={cn(
+                        "assistant-heading",
+                        block.level <= 2 && "assistant-heading--lg",
+                        block.level === 3 && "assistant-heading--md",
+                        block.level >= 4 && "assistant-heading--sm"
+                      )}
+                    >
+                      {renderAssistantInlineText(block.text, `${block.id}-heading`)}
+                    </h3>
+                  );
+                }
+
+                if (block.kind === "link") {
+                  return <AssistantUrlBlock key={block.id} url={block.url} />;
                 }
 
                 if (block.kind === "ordered-list") {
@@ -511,7 +773,7 @@ function SharedMessageItem({ message }: { message: SharedMessage }) {
                     >
                       {block.items.map((item, index) => (
                         <li key={`${block.id}-item-${index}`} className="pl-1">
-                          {item}
+                          {renderAssistantInlineText(item, `${block.id}-ordered-item-${index}`)}
                         </li>
                       ))}
                     </ol>
@@ -541,7 +803,7 @@ function SharedMessageItem({ message }: { message: SharedMessage }) {
                                   key={`${block.id}-header-${index}`}
                                   className="sticky top-0 z-10 border-b border-white/12 bg-[linear-gradient(180deg,rgba(20,20,20,0.98),rgba(16,16,16,0.93))] px-3 py-2.5 text-left text-[11.5px] font-semibold uppercase tracking-[0.06em] text-white/72 backdrop-blur supports-[backdrop-filter]:bg-[#141414]/82"
                                 >
-                                  {header}
+                                  {renderAssistantInlineText(header, `${block.id}-header-${index}`)}
                                 </th>
                               ))}
                             </tr>
@@ -574,7 +836,10 @@ function SharedMessageItem({ message }: { message: SharedMessage }) {
                                         isDenseTable ? "max-w-[13rem]" : "max-w-[17rem]"
                                       )}
                                     >
-                                      {cell}
+                                      {renderAssistantInlineText(
+                                        cell,
+                                        `${block.id}-row-${rowIndex}-cell-${cellIndex}`
+                                      )}
                                     </td>
                                   ))}
                                 </tr>
@@ -595,7 +860,7 @@ function SharedMessageItem({ message }: { message: SharedMessage }) {
                   <ul key={block.id} className="ml-5 list-disc space-y-1.5 marker:text-white/55">
                     {block.items.map((item, index) => (
                       <li key={`${block.id}-item-${index}`} className="pl-1">
-                        {item}
+                        {renderAssistantInlineText(item, `${block.id}-unordered-item-${index}`)}
                       </li>
                     ))}
                   </ul>

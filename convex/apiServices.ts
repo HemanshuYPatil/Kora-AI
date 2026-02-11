@@ -2,6 +2,7 @@ import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 
 const providerIdValidator = v.union(
+  v.literal("free-model"),
   v.literal("openai"),
   v.literal("claude"),
   v.literal("openrouter"),

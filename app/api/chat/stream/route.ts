@@ -13,14 +13,69 @@ import {
   listChatMessages,
   updateChatThreadTitle,
 } from "@/lib/convex-chat-store";
+import { DEFAULT_FREE_MODEL_ID } from "@/lib/free-provider-models";
 
 export const runtime = "nodejs";
 
-const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions";
-const DEFAULT_MODEL = process.env.OPENROUTER_MODEL ?? "z-ai/glm-4.5-air:free";
-const CHAT_NAME_MODEL = process.env.OPENROUTER_CHAT_NAME_MODEL ?? "z-ai/glm-4.5-air:free";
-const SYSTEM_PROMPT =
-  "You are Kora AI, a practical assistant. Answer clearly and concisely, and ask clarifying questions only when needed.";
+const DEFAULT_NVIDIA_COMPLETIONS_ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions";
+
+function toChatCompletionsEndpoint(input: string) {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const normalizedPath = parsed.pathname.replace(/\/+$/, "");
+    const lowerPath = normalizedPath.toLowerCase();
+
+    if (lowerPath.endsWith("/chat/completions") || lowerPath.endsWith("/completions")) {
+      return parsed.toString();
+    }
+
+    if (lowerPath.endsWith("/api/v1") || lowerPath.endsWith("/v1")) {
+      parsed.pathname = `${normalizedPath}/chat/completions`;
+      return parsed.toString();
+    }
+
+    if (!normalizedPath || normalizedPath === "/") {
+      parsed.pathname = parsed.hostname.toLowerCase().includes("openrouter.ai")
+        ? "/api/v1/chat/completions"
+        : "/v1/chat/completions";
+      return parsed.toString();
+    }
+
+    parsed.pathname = `${normalizedPath}/chat/completions`;
+    return parsed.toString();
+  } catch {
+    return trimmed;
+  }
+}
+
+const MODEL_COMPLETIONS_ENDPOINT = toChatCompletionsEndpoint(
+  process.env.NVIDIA_COMPLETIONS_ENDPOINT ??
+    process.env.OPENROUTER_ENDPOINT ??
+    process.env.OPENROUTER_BASE_URL ??
+    DEFAULT_NVIDIA_COMPLETIONS_ENDPOINT
+);
+const AGENT_SERVER_BASE_URL = (process.env.AGENT_SERVER_BASE_URL ?? "").trim();
+const DEFAULT_MODEL = process.env.NVIDIA_MODEL ?? process.env.OPENROUTER_MODEL ?? DEFAULT_FREE_MODEL_ID;
+const CHAT_NAME_MODEL = process.env.NVIDIA_CHAT_NAME_MODEL ?? process.env.OPENROUTER_CHAT_NAME_MODEL ?? DEFAULT_MODEL;
+const MODEL_MAX_TOKENS = 16_384;
+const MODEL_TEMPERATURE = 1;
+const MODEL_TOP_P = 1;
+const MODEL_CHAT_TEMPLATE_KWARGS = { thinking: true };
+const SYSTEM_PROMPT = `
+You are Kora AI, a practical assistant.
+
+Rules:
+- Answer clearly and concisely.
+- Do not claim capabilities or tools you do not actually have.
+- Do not claim web browsing, calendar control, email sending, file management, image generation, or device actions unless explicitly provided by the runtime.
+- If a requested capability is unavailable, say it is unavailable and offer the closest alternative.
+- Ask clarifying questions only when needed.
+`.trim();
 const CHAT_TITLE_SYSTEM_PROMPT =
   "You create short and accurate chat titles from the user's first message. Return only the title, 3 to 8 words, plain text, no quotes, no markdown.";
 const MAX_CONTEXT_MESSAGES = 30;
@@ -30,10 +85,7 @@ const TITLE_GENERATION_MAX_TOKENS = 120;
 const TITLE_GENERATION_TIMEOUT_MS = 8_000;
 const TITLE_UPDATE_RETRY_ATTEMPTS = 3;
 const FALLBACK_FREE_MODELS = [
-  "z-ai/glm-4.5-air:free",
-  "google/gemma-3-12b-it:free",
-  "qwen/qwen3-coder:free",
-  "meta-llama/llama-3.3-70b-instruct:free",
+  DEFAULT_FREE_MODEL_ID,
 ] as const;
 const TITLE_STOPWORDS = new Set([
   "a",
@@ -74,18 +126,75 @@ type ChatRequestPayload = {
   model?: string;
 };
 
-function getOpenRouterApiKey() {
-  const key = process.env.OPENROUTER_FREE_API_KEY ?? process.env.OPENROUTER_API_KEY;
+type AgentHistoryMessage = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+type AgentStreamStatusEvent = {
+  type: "status";
+  message: string;
+};
+
+type AgentStreamToolStartEvent = {
+  type: "tool_start";
+  step: number;
+  toolCallId: string;
+  toolName: string;
+  toolDisplayName?: string;
+  args: Record<string, unknown>;
+};
+
+type AgentStreamToolResultEvent = {
+  type: "tool_result";
+  step: number;
+  toolCallId: string;
+  toolName: string;
+  toolDisplayName?: string;
+  ok: boolean;
+  result: unknown;
+  durationMs: number;
+};
+
+type AgentRunEvent =
+  | AgentStreamStatusEvent
+  | AgentStreamToolStartEvent
+  | AgentStreamToolResultEvent;
+
+type AgentServerStreamEvent =
+  | { type: "agent_status"; message?: string }
+  | { type: "agent_event"; event?: AgentRunEvent }
+  | {
+      type: "agent_done";
+      elapsedMs?: number;
+      result?: {
+        finalResponse?: string;
+      };
+    }
+  | { type: "agent_error"; message?: string };
+
+function getModelApiKey() {
+  const key =
+    process.env.NVIDIA_API_KEY ??
+    process.env.OPENROUTER_FREE_API_KEY ??
+    process.env.OPENROUTER_API_KEY;
   if (!key) {
-    throw new Error("OPENROUTER_FREE_API_KEY (or OPENROUTER_API_KEY) is not configured.");
+    throw new Error("NVIDIA_API_KEY (or OPENROUTER_FREE_API_KEY / OPENROUTER_API_KEY) is not configured.");
   }
   return key;
 }
 
-function getOpenRouterChatNameApiKey() {
-  const key = process.env.OPENROUTER_CHAT_NAME_API_KEY;
+function getChatNameApiKey() {
+  const key =
+    process.env.NVIDIA_CHAT_NAME_API_KEY ??
+    process.env.OPENROUTER_CHAT_NAME_API_KEY ??
+    process.env.NVIDIA_API_KEY ??
+    process.env.OPENROUTER_FREE_API_KEY ??
+    process.env.OPENROUTER_API_KEY;
   if (!key) {
-    throw new Error("OPENROUTER_CHAT_NAME_API_KEY is not configured.");
+    throw new Error(
+      "NVIDIA_CHAT_NAME_API_KEY (or OPENROUTER_CHAT_NAME_API_KEY / NVIDIA_API_KEY) is not configured."
+    );
   }
   return key;
 }
@@ -249,7 +358,7 @@ async function generateThreadTitleFromFirstMessage(firstMessage: string) {
 
   let apiKey: string;
   try {
-    apiKey = getOpenRouterChatNameApiKey();
+    apiKey = getChatNameApiKey();
   } catch (error) {
     console.warn("Chat title generation key is missing; using fallback title.", error);
     return fallback;
@@ -259,7 +368,7 @@ async function generateThreadTitleFromFirstMessage(firstMessage: string) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), TITLE_GENERATION_TIMEOUT_MS);
   try {
-    response = await fetch(OPENROUTER_ENDPOINT, {
+    response = await fetch(MODEL_COMPLETIONS_ENDPOINT, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -291,6 +400,7 @@ async function generateThreadTitleFromFirstMessage(firstMessage: string) {
   if (!response.ok) {
     console.warn("Chat title generation upstream error; using fallback title.", {
       status: response.status,
+      endpoint: MODEL_COMPLETIONS_ENDPOINT,
       detail: extractOpenRouterErrorText(raw),
     });
     return fallback;
@@ -305,28 +415,255 @@ function parseUpstreamSseChunk(
   onToken: (token: string) => void
 ) {
   const line = chunk.trim();
-  if (!line.startsWith("data:")) {
+  if (!line) {
     return;
   }
 
-  const raw = line.slice(5).trim();
-  if (!raw || raw === "[DONE]") {
+  const asRecord = (value: unknown): Record<string, unknown> | null => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return null;
+    }
+    return value as Record<string, unknown>;
+  };
+
+  const textFromContentValue = (value: unknown): string => {
+    if (typeof value === "string") {
+      return value;
+    }
+
+    if (!Array.isArray(value)) {
+      return "";
+    }
+
+    const segments = value
+      .map((item) => {
+        if (typeof item === "string") {
+          return item;
+        }
+        const part = asRecord(item);
+        if (!part) {
+          return "";
+        }
+
+        if (typeof part.text === "string") {
+          return part.text;
+        }
+        if (typeof part.content === "string") {
+          return part.content;
+        }
+        if (typeof part.value === "string") {
+          return part.value;
+        }
+        return "";
+      })
+      .filter(Boolean);
+
+    return segments.join("");
+  };
+
+  const extractTokenFromPayload = (payload: unknown): string => {
+    const record = asRecord(payload);
+    if (!record) {
+      return "";
+    }
+
+    const choices = Array.isArray(record.choices) ? record.choices : [];
+    const choice = asRecord(choices[0]);
+    const delta = asRecord(choice?.delta);
+    const message = asRecord(choice?.message);
+
+    const primaryCandidates = [
+      delta?.content,
+      message?.content,
+      choice?.text,
+      record.output_text,
+    ];
+
+    for (const candidate of primaryCandidates) {
+      const text = textFromContentValue(candidate);
+      if (text) {
+        return text;
+      }
+      if (typeof candidate === "string" && candidate.length > 0) {
+        return candidate;
+      }
+    }
+
+    const responseRecord = asRecord(record.response);
+    const nestedOutputText = textFromContentValue(responseRecord?.output_text);
+    if (nestedOutputText) {
+      return nestedOutputText;
+    }
+
+    const outputItems = Array.isArray(responseRecord?.output) ? responseRecord.output : [];
+    for (const outputItem of outputItems) {
+      const outputRecord = asRecord(outputItem);
+      const contentItems = Array.isArray(outputRecord?.content) ? outputRecord.content : [];
+      for (const contentItem of contentItems) {
+        const contentRecord = asRecord(contentItem);
+        if (typeof contentRecord?.text === "string" && contentRecord.text.length > 0) {
+          return contentRecord.text;
+        }
+      }
+    }
+
+    return "";
+  };
+
+  const parsePayload = (raw: string) => {
+    if (!raw || raw === "[DONE]") {
+      return;
+    }
+    try {
+      const payload = JSON.parse(raw);
+      const token = extractTokenFromPayload(payload);
+      if (token) {
+        onToken(token);
+      }
+    } catch {
+      // Ignore malformed chunks from upstream and continue streaming.
+    }
+  };
+
+  if (line.startsWith("data:")) {
+    parsePayload(line.slice(5).trim());
     return;
   }
+
+  // Some providers can return plain JSON even when stream=true; parse that too.
+  parsePayload(line);
+}
+
+function parseSseDataLines(block: string) {
+  const lines = block
+    .split(/\r?\n/)
+    .map((line) => line.trimStart())
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).trimStart());
+
+  if (lines.length === 0) {
+    return [] as AgentServerStreamEvent[];
+  }
+
+  const parsedEvents: AgentServerStreamEvent[] = [];
+  const parsePayload = (payload: string) => {
+    try {
+      parsedEvents.push(JSON.parse(payload) as AgentServerStreamEvent);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  if (!parsePayload(lines.join("\n"))) {
+    for (const line of lines) {
+      parsePayload(line);
+    }
+  }
+
+  return parsedEvents;
+}
+
+function toAgentHistoryMessages(
+  messages: Array<{ role: "user" | "assistant" | "system"; content: string }>
+): AgentHistoryMessage[] {
+  return messages
+    .filter(
+      (
+        message
+      ): message is {
+        role: "user" | "assistant";
+        content: string;
+      } => message.role === "user" || message.role === "assistant"
+    )
+    .map((message) => ({ role: message.role, content: message.content }))
+    .filter((message) => message.content.trim().length > 0);
+}
+
+function buildAgentStreamUrl(baseUrl: string) {
+  const trimmedBase = baseUrl.trim().replace(/\/+$/, "");
+  if (!trimmedBase) {
+    return "";
+  }
+  return `${trimmedBase}/agent/stream`;
+}
+
+async function runAgentServerStream(params: {
+  agentServerBaseUrl: string;
+  userId: string;
+  message: string;
+  history: AgentHistoryMessage[];
+  onEvent: (event: AgentServerStreamEvent) => void;
+}) {
+  const url = buildAgentStreamUrl(params.agentServerBaseUrl);
+  if (!url) {
+    throw new Error("AGENT_SERVER_BASE_URL is not configured.");
+  }
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      userId: params.userId,
+      message: params.message,
+      history: params.history,
+    }),
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(
+      `Agent server stream request failed (${response.status}): ${detail.slice(0, 400) || "Unknown error."}`
+    );
+  }
+
+  if (!response.body) {
+    throw new Error("Agent server response body is missing.");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let completed = false;
 
   try {
-    const payload = JSON.parse(raw) as {
-      choices?: Array<{
-        delta?: { content?: string };
-      }>;
-    };
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        completed = true;
+        break;
+      }
 
-    const token = payload.choices?.[0]?.delta?.content;
-    if (typeof token === "string" && token.length > 0) {
-      onToken(token);
+      buffer += decoder.decode(value, { stream: true });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() ?? "";
+
+      for (const block of blocks) {
+        const parsedEvents = parseSseDataLines(block);
+        for (const parsed of parsedEvents) {
+          params.onEvent(parsed);
+        }
+      }
     }
-  } catch {
-    // Ignore malformed chunks from upstream and continue streaming.
+
+    if (buffer.trim()) {
+      const parsedEvents = parseSseDataLines(buffer);
+      for (const parsed of parsedEvents) {
+        params.onEvent(parsed);
+      }
+    }
+  } finally {
+    if (!completed) {
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore cancellation errors.
+      }
+    }
+    reader.releaseLock();
   }
 }
 
@@ -506,7 +843,7 @@ export async function POST(request: Request) {
   }
 
   const storedMessages = await listChatMessages(authUser.userId, threadId, MAX_CONTEXT_MESSAGES);
-  const openRouterMessages = [
+  const openRouterMessages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
     { role: "system", content: SYSTEM_PROMPT },
     ...storedMessages
       .map((message) => {
@@ -531,87 +868,273 @@ export async function POST(request: Request) {
       ),
   ];
 
-  const modelCandidates = buildModelCandidates(model);
-  let selectedModel = modelCandidates[0]!;
+  const encoder = new TextEncoder();
+  const useAgentServer = AGENT_SERVER_BASE_URL.length > 0;
+
+  let selectedModel = model;
   let upstream: Response | null = null;
-  let lastErrorStatus = 502;
-  let lastErrorDetail = "OpenRouter request failed.";
+  let upstreamReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  let decoder: TextDecoder | null = null;
 
-  for (const candidateModel of modelCandidates) {
-    selectedModel = candidateModel;
+  if (!useAgentServer) {
+    const modelCandidates = buildModelCandidates(model);
+    selectedModel = modelCandidates[0]!;
+    let lastErrorStatus = 502;
+    let lastErrorDetail = "Model request failed.";
 
-    let attemptResponse: Response;
-    try {
-      attemptResponse = await fetch(OPENROUTER_ENDPOINT, {
+    for (const candidateModel of modelCandidates) {
+      selectedModel = candidateModel;
+
+      let attemptResponse: Response;
+      try {
+        attemptResponse = await fetch(MODEL_COMPLETIONS_ENDPOINT, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${getModelApiKey()}`,
+            "Content-Type": "application/json",
+            "HTTP-Referer": process.env.NEXTAUTH_URL ?? "http://localhost:3000",
+            "X-Title": "Kora AI",
+          },
+          body: JSON.stringify({
+            model: candidateModel,
+            stream: true,
+            max_tokens: MODEL_MAX_TOKENS,
+            temperature: MODEL_TEMPERATURE,
+            top_p: MODEL_TOP_P,
+            chat_template_kwargs: MODEL_CHAT_TEMPLATE_KWARGS,
+            messages: openRouterMessages,
+          }),
+          cache: "no-store",
+        });
+      } catch {
+        lastErrorStatus = 502;
+        lastErrorDetail = "Failed to reach the upstream model provider.";
+        continue;
+      }
+
+      if (attemptResponse.ok && attemptResponse.body) {
+        upstream = attemptResponse;
+        break;
+      }
+
+      const rawError = await attemptResponse.text().catch(() => "");
+      lastErrorStatus = attemptResponse.status || 502;
+      lastErrorDetail = extractOpenRouterErrorText(rawError);
+
+      const shouldRetry =
+        shouldRetryWithFallback(attemptResponse.status, rawError) &&
+        candidateModel !== modelCandidates[modelCandidates.length - 1];
+
+      if (!shouldRetry) {
+        return NextResponse.json(
+          {
+            error: "Model request failed.",
+            details: lastErrorDetail,
+            model: candidateModel,
+          },
+          { status: attemptResponse.status || 502 }
+        );
+      }
+    }
+
+    if (!upstream) {
+      return NextResponse.json(
+        {
+          error: "Model request failed.",
+          details: lastErrorDetail,
+          model: selectedModel,
+        },
+        { status: lastErrorStatus }
+      );
+    }
+
+    if (!upstream.body) {
+      return NextResponse.json(
+        {
+          error: "Model provider returned an empty response body.",
+          model: selectedModel,
+        },
+        { status: 502 }
+      );
+    }
+
+    decoder = new TextDecoder();
+    upstreamReader = upstream.body.getReader();
+  }
+
+  const streamOpenRouterTokens = async (onToken: (token: string) => void) => {
+    let emittedTokenCount = 0;
+    const emitToken = (token: string) => {
+      if (!token) {
+        return;
+      }
+      emittedTokenCount += 1;
+      onToken(token);
+    };
+
+    const requestCompletionRaw = async (candidateModel: string) => {
+      const response = await fetch(MODEL_COMPLETIONS_ENDPOINT, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${getOpenRouterApiKey()}`,
+          Authorization: `Bearer ${getModelApiKey()}`,
           "Content-Type": "application/json",
           "HTTP-Referer": process.env.NEXTAUTH_URL ?? "http://localhost:3000",
           "X-Title": "Kora AI",
         },
         body: JSON.stringify({
           model: candidateModel,
-          stream: true,
+          stream: false,
+          max_tokens: MODEL_MAX_TOKENS,
+          temperature: MODEL_TEMPERATURE,
+          top_p: MODEL_TOP_P,
+          chat_template_kwargs: MODEL_CHAT_TEMPLATE_KWARGS,
           messages: openRouterMessages,
         }),
         cache: "no-store",
       });
-    } catch {
-      lastErrorStatus = 502;
-      lastErrorDetail = "Failed to reach OpenRouter.";
-      continue;
+      return response;
+    };
+
+    const ensureProducedText = async (candidateModel: string, tokenCountBefore: number) => {
+      if (emittedTokenCount > tokenCountBefore) {
+        return true;
+      }
+
+      try {
+        const completionResponse = await requestCompletionRaw(candidateModel);
+        if (!completionResponse.ok) {
+          return false;
+        }
+        const raw = await completionResponse.text().catch(() => "");
+        if (raw.trim()) {
+          parseUpstreamSseChunk(raw, emitToken);
+        }
+      } catch {
+        return false;
+      }
+
+      return emittedTokenCount > tokenCountBefore;
+    };
+
+    const consumeReader = async (
+      reader: ReadableStreamDefaultReader<Uint8Array>,
+      activeDecoder: TextDecoder
+    ) => {
+      let buffer = "";
+      let completed = false;
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            completed = true;
+            break;
+          }
+
+          buffer += activeDecoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? "";
+
+          for (const line of lines) {
+            parseUpstreamSseChunk(line, emitToken);
+          }
+        }
+
+        if (buffer.trim()) {
+          parseUpstreamSseChunk(buffer, emitToken);
+        }
+      } finally {
+        if (!completed) {
+          try {
+            await reader.cancel();
+          } catch {
+            // Ignore cancellation errors.
+          }
+        }
+        reader.releaseLock();
+      }
+    };
+
+    if (upstreamReader && decoder) {
+      const existingReader = upstreamReader;
+      const existingDecoder = decoder;
+      upstreamReader = null;
+      decoder = null;
+      const tokensBeforeRead = emittedTokenCount;
+      await consumeReader(existingReader, existingDecoder);
+      if (!(await ensureProducedText(selectedModel, tokensBeforeRead))) {
+        throw new Error("OpenRouter response did not contain text output.");
+      }
+      return;
     }
 
-    if (attemptResponse.ok && attemptResponse.body) {
-      upstream = attemptResponse;
-      break;
+    const modelCandidates = buildModelCandidates(model);
+    let lastErrorStatus = 502;
+    let lastErrorDetail = "Model request failed.";
+
+    for (const candidateModel of modelCandidates) {
+      selectedModel = candidateModel;
+
+      let attemptResponse: Response;
+      try {
+        attemptResponse = await fetch(MODEL_COMPLETIONS_ENDPOINT, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${getModelApiKey()}`,
+            "Content-Type": "application/json",
+            "HTTP-Referer": process.env.NEXTAUTH_URL ?? "http://localhost:3000",
+            "X-Title": "Kora AI",
+          },
+          body: JSON.stringify({
+            model: candidateModel,
+            stream: true,
+            max_tokens: MODEL_MAX_TOKENS,
+            temperature: MODEL_TEMPERATURE,
+            top_p: MODEL_TOP_P,
+            chat_template_kwargs: MODEL_CHAT_TEMPLATE_KWARGS,
+            messages: openRouterMessages,
+          }),
+          cache: "no-store",
+        });
+      } catch {
+        lastErrorStatus = 502;
+        lastErrorDetail = "Failed to reach the upstream model provider.";
+        continue;
+      }
+
+      if (attemptResponse.ok && attemptResponse.body) {
+        const tokensBeforeRead = emittedTokenCount;
+        await consumeReader(attemptResponse.body.getReader(), new TextDecoder());
+        if (await ensureProducedText(candidateModel, tokensBeforeRead)) {
+          return;
+        }
+
+        lastErrorStatus = 502;
+        lastErrorDetail = "Model provider response did not contain text output.";
+        continue;
+      }
+
+      if (attemptResponse.ok && !attemptResponse.body) {
+        lastErrorStatus = 502;
+        lastErrorDetail = "Model provider returned an empty response body.";
+      } else {
+        const rawError = await attemptResponse.text().catch(() => "");
+        lastErrorStatus = attemptResponse.status || 502;
+        lastErrorDetail = extractOpenRouterErrorText(rawError);
+
+        const shouldRetry =
+          shouldRetryWithFallback(attemptResponse.status, rawError) &&
+          candidateModel !== modelCandidates[modelCandidates.length - 1];
+
+        if (!shouldRetry) {
+          break;
+        }
+      }
     }
 
-    const rawError = await attemptResponse.text().catch(() => "");
-    lastErrorStatus = attemptResponse.status || 502;
-    lastErrorDetail = extractOpenRouterErrorText(rawError);
+    throw new Error(`${lastErrorDetail} (status ${lastErrorStatus}).`);
+  };
 
-    const shouldRetry =
-      shouldRetryWithFallback(attemptResponse.status, rawError) &&
-      candidateModel !== modelCandidates[modelCandidates.length - 1];
-
-    if (!shouldRetry) {
-      return NextResponse.json(
-        {
-          error: "OpenRouter request failed.",
-          details: lastErrorDetail,
-          model: candidateModel,
-        },
-        { status: attemptResponse.status || 502 }
-      );
-    }
-  }
-
-  if (!upstream) {
-    return NextResponse.json(
-      {
-        error: "OpenRouter request failed.",
-        details: lastErrorDetail,
-        model: selectedModel,
-      },
-      { status: lastErrorStatus }
-    );
-  }
-
-  if (!upstream.body) {
-    return NextResponse.json(
-      {
-        error: "OpenRouter returned an empty response body.",
-        model: selectedModel,
-      },
-      { status: 502 }
-    );
-  }
-
-  const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
-  const upstreamReader = upstream.body.getReader();
   let assistantText = "";
 
   const stream = new ReadableStream<Uint8Array>({
@@ -624,30 +1147,65 @@ export async function POST(request: Request) {
         send({ type: "thread_created", threadId });
       }
       send({ type: "model", model: selectedModel });
+      if (useAgentServer) {
+        send({ type: "agent_mode", provider: "agent_server" });
+      }
 
       try {
-        let buffer = "";
+        if (useAgentServer) {
+          const history = toAgentHistoryMessages(openRouterMessages);
+          let agentDone = false;
 
-        while (true) {
-          const { done, value } = await upstreamReader.read();
-          if (done) {
-            break;
-          }
+          try {
+            await runAgentServerStream({
+              agentServerBaseUrl: AGENT_SERVER_BASE_URL,
+              userId: authUser.userId,
+              message: userMessage,
+              history,
+              onEvent: (event) => {
+                if (event.type === "agent_status" && typeof event.message === "string") {
+                  send({ type: "agent_status", message: event.message });
+                  return;
+                }
 
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
+                if (event.type === "agent_event" && event.event) {
+                  send({ type: "agent_event", event: event.event });
+                  return;
+                }
 
-          for (const line of lines) {
-            parseUpstreamSseChunk(line, (token) => {
+                if (event.type === "agent_done") {
+                  agentDone = true;
+                  const finalResponse = event.result?.finalResponse;
+                  if (typeof finalResponse === "string") {
+                    assistantText = finalResponse;
+                    send({ type: "token", token: finalResponse });
+                  }
+                  return;
+                }
+
+                if (event.type === "agent_error") {
+                  throw new Error(event.message ?? "Agent server execution failed.");
+                }
+              },
+            });
+
+            if (!agentDone) {
+              throw new Error("Agent stream ended without completion.");
+            }
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : "Unknown agent stream failure.";
+            console.warn("Agent stream failed; falling back to OpenRouter stream.", detail);
+            send({
+              type: "agent_status",
+              message: "Agent server unavailable. Falling back to direct model response.",
+            });
+            await streamOpenRouterTokens((token) => {
               assistantText += token;
               send({ type: "token", token });
             });
           }
-        }
-
-        if (buffer.trim()) {
-          parseUpstreamSseChunk(buffer, (token) => {
+        } else {
+          await streamOpenRouterTokens((token) => {
             assistantText += token;
             send({ type: "token", token });
           });
@@ -675,8 +1233,13 @@ export async function POST(request: Request) {
           threadId,
           assistantMessageId: savedAssistant.messageId,
           createdAt: savedAssistant.createdAt,
+          message: finalAssistantMessage,
         });
-      } catch {
+      } catch (error) {
+        const streamErrorMessage =
+          error instanceof Error ? error.message : "The model stream was interrupted. Please retry.";
+        console.error("POST /api/chat/stream streaming failed", error);
+
         if (assistantText.trim()) {
           try {
             const encryptedAssistantMessage = encryptForUser(
@@ -699,12 +1262,12 @@ export async function POST(request: Request) {
 
         send({
           type: "error",
-          message: "The model stream was interrupted. Please retry.",
+          message: streamErrorMessage,
         });
       } finally {
         await titleUpdatePromise;
         try {
-          await upstreamReader.cancel();
+          await upstreamReader?.cancel();
         } catch {
           // Ignore cancellation errors.
         }
@@ -713,7 +1276,7 @@ export async function POST(request: Request) {
     },
     async cancel() {
       try {
-        await upstreamReader.cancel();
+        await upstreamReader?.cancel();
       } catch {
         // Ignore cancellation errors.
       }

@@ -50,6 +50,11 @@ function bootstrapEnvFiles(): void {
   const cwd = process.cwd();
   loadEnvFileIfPresent(path.join(cwd, ".env"));
   loadEnvFileIfPresent(path.join(cwd, ".env.local"));
+
+  // Allow agent runtime to reuse the main web app environment in local dev.
+  const parent = path.resolve(cwd, "..");
+  loadEnvFileIfPresent(path.join(parent, ".env"));
+  loadEnvFileIfPresent(path.join(parent, ".env.local"));
 }
 
 export function loadConfig(): AgentConfig {

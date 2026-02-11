@@ -2,6 +2,7 @@ import http from "node:http";
 import path from "node:path";
 
 import { AgentOrchestrator } from "./agent/orchestrator";
+import type { AgentHistoryMessage } from "./agent/types";
 import { loadConfig } from "./config";
 import { OpenRouterClient } from "./model/openrouter";
 import { appendLine, ensureDataLayout } from "./storage/files";
@@ -10,6 +11,7 @@ import { ToolRegistry } from "./tools/registry";
 interface RunPayload {
   userId?: string;
   message?: string;
+  history?: AgentHistoryMessage[];
 }
 
 function getOrchestrator() {
@@ -83,12 +85,19 @@ function writeJson(
   response.end(JSON.stringify(payload));
 }
 
+function writeSse(response: http.ServerResponse, payload: unknown): void {
+  response.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
 async function startServer(): Promise<void> {
   const { config, orchestrator } = getOrchestrator();
   await ensureDataLayout(config.dataDir);
 
   const server = http.createServer(async (request, response) => {
-    if (request.method !== "POST" || request.url !== "/agent/run") {
+    const isRunRequest = request.method === "POST" && request.url === "/agent/run";
+    const isStreamRequest = request.method === "POST" && request.url === "/agent/stream";
+
+    if (!isRunRequest && !isStreamRequest) {
       writeJson(response, 404, { ok: false, error: "Not found" });
       return;
     }
@@ -103,17 +112,90 @@ async function startServer(): Promise<void> {
         const payload = JSON.parse(body) as RunPayload;
         const message = payload.message?.trim();
         const userId = payload.userId?.trim() || "u_local";
+        const history = Array.isArray(payload.history) ? payload.history : undefined;
 
         if (!message) {
-          writeJson(response, 400, {
-            ok: false,
-            error: "Request body must include a non-empty 'message'.",
+          if (isStreamRequest) {
+            response.writeHead(400, { "Content-Type": "application/json" });
+            response.end(
+              JSON.stringify({
+                ok: false,
+                error: "Request body must include a non-empty 'message'.",
+              }),
+            );
+          } else {
+            writeJson(response, 400, {
+              ok: false,
+              error: "Request body must include a non-empty 'message'.",
+            });
+          }
+          return;
+        }
+
+        if (isStreamRequest) {
+          response.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+            "X-Accel-Buffering": "no",
           });
+
+          let connectionClosed = false;
+          const markClosed = () => {
+            connectionClosed = true;
+          };
+          response.on("close", markClosed);
+          response.on("error", markClosed);
+
+          writeSse(response, {
+            type: "agent_status",
+            message: "Agent request accepted.",
+          });
+
+          const start = Date.now();
+          const result = await orchestrator.run({
+            userId,
+            message,
+            history,
+            onEvent: (event) => {
+              if (connectionClosed) {
+                return;
+              }
+              writeSse(response, {
+                type: "agent_event",
+                event,
+              });
+            },
+          });
+          const elapsedMs = Date.now() - start;
+
+          await auditEvent(config.dataDir, {
+            timestamp: new Date().toISOString(),
+            source: "http_stream",
+            userId,
+            message,
+            elapsedMs,
+            traceCount: result.traces.length,
+          });
+
+          if (!connectionClosed) {
+            writeSse(response, {
+              type: "agent_done",
+              elapsedMs,
+              result,
+            });
+          }
+
+          response.end();
           return;
         }
 
         const start = Date.now();
-        const result = await orchestrator.run({ userId, message });
+        const result = await orchestrator.run({
+          userId,
+          message,
+          history,
+        });
         const elapsedMs = Date.now() - start;
 
         await auditEvent(config.dataDir, {
@@ -133,7 +215,15 @@ async function startServer(): Promise<void> {
       } catch (error) {
         const errorMessage =
           error instanceof Error ? error.message : "Unexpected server error.";
-        writeJson(response, 500, { ok: false, error: errorMessage });
+        if (isStreamRequest) {
+          writeSse(response, {
+            type: "agent_error",
+            message: errorMessage,
+          });
+          response.end();
+        } else {
+          writeJson(response, 500, { ok: false, error: errorMessage });
+        }
       }
     });
   });

@@ -78,13 +78,35 @@ export default defineSchema({
     .index("by_user_id", ["userId"]),
   userApiProviderKeys: defineTable({
     userId: v.id("authUsers"),
-    providerId: v.union(v.literal("openai"), v.literal("claude"), v.literal("openrouter"), v.literal("gemini")),
+    providerId: v.union(
+      v.literal("free-model"),
+      v.literal("openai"),
+      v.literal("claude"),
+      v.literal("openrouter"),
+      v.literal("gemini")
+    ),
     apiKeySha256: v.string(),
     apiKeyExpiresAt: v.optional(v.number()),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_user_provider", ["userId", "providerId"])
+    .index("by_user_updated", ["userId", "updatedAt"]),
+  userOauthConnections: defineTable({
+    userId: v.id("authUsers"),
+    providerId: v.literal("gmail"),
+    providerAccountId: v.string(),
+    email: v.string(),
+    scope: v.optional(v.string()),
+    accessTokenCiphertext: v.string(),
+    refreshTokenCiphertext: v.optional(v.string()),
+    tokenType: v.optional(v.string()),
+    accessTokenExpiresAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_user_provider", ["userId", "providerId"])
+    .index("by_provider_account", ["providerId", "providerAccountId"])
     .index("by_user_updated", ["userId", "updatedAt"]),
   chatThreads: defineTable({
     userId: v.id("authUsers"),

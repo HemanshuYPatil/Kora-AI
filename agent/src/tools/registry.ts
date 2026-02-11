@@ -1,6 +1,7 @@
 import type { ModelToolSpec, ToolContext } from "../agent/types";
 import {
   createMcpServerFromPrompt,
+  getLiveUserProfileAndSessions,
   getServerHealth,
   listGeneratedServers,
   queryLocalJsonDbReadonly,
@@ -24,6 +25,7 @@ type ToolHandler<TArgs> = (
 
 interface RegisteredTool<TArgs> {
   spec: ModelToolSpec;
+  displayName: string;
   validate: ToolValidator<TArgs>;
   execute: ToolHandler<TArgs>;
 }
@@ -51,6 +53,7 @@ export class ToolRegistry {
 
   constructor() {
     this.register({
+      displayName: "Create MCP Server",
       spec: {
         type: "function",
         function: {
@@ -86,6 +89,7 @@ export class ToolRegistry {
     });
 
     this.register({
+      displayName: "Validate Generated Code",
       spec: {
         type: "function",
         function: {
@@ -107,6 +111,7 @@ export class ToolRegistry {
     });
 
     this.register({
+      displayName: "List Generated Servers",
       spec: {
         type: "function",
         function: {
@@ -125,6 +130,7 @@ export class ToolRegistry {
     });
 
     this.register({
+      displayName: "Check Server Health",
       spec: {
         type: "function",
         function: {
@@ -146,6 +152,7 @@ export class ToolRegistry {
     });
 
     this.register({
+      displayName: "Query Local JSON DB",
       spec: {
         type: "function",
         function: {
@@ -169,6 +176,7 @@ export class ToolRegistry {
     });
 
     this.register({
+      displayName: "Save OAuth Connection",
       spec: {
         type: "function",
         function: {
@@ -192,6 +200,25 @@ export class ToolRegistry {
       validate: validateSaveOauthConnectionArgs,
       execute: saveOauthConnection,
     });
+
+    this.register({
+      displayName: "Fetch Live User Sessions",
+      spec: {
+        type: "function",
+        function: {
+          name: "get_live_user_profile_and_sessions",
+          description:
+            "Fetch the current user's profile and active auth sessions from the live database.",
+          parameters: {
+            type: "object",
+            properties: {},
+            additionalProperties: false,
+          },
+        },
+      },
+      validate: validateEmptyObjectArgs,
+      execute: getLiveUserProfileAndSessions,
+    });
   }
 
   private register<TArgs>(tool: RegisteredTool<TArgs>): void {
@@ -200,6 +227,14 @@ export class ToolRegistry {
 
   getModelToolSpecs(): ModelToolSpec[] {
     return Array.from(this.tools.values()).map((tool) => tool.spec);
+  }
+
+  getToolDisplayName(toolName: string): string {
+    const registered = this.tools.get(toolName);
+    if (!registered) {
+      return toolName;
+    }
+    return registered.displayName;
   }
 
   async execute(

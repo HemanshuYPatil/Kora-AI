@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { getAuthenticatedChatUser } from "@/lib/chat-auth";
+import SessionProviderWrapper from "../chat/SessionProviderWrapper";
 
 export default async function NewLayout({
   children,
@@ -12,8 +13,10 @@ export default async function NewLayout({
   }
 
   return (
-    <div className="h-screen w-full overflow-hidden bg-black text-white selection:bg-white/20">
-      {children}
-    </div>
+    <SessionProviderWrapper>
+      <div className="h-screen w-full overflow-hidden bg-black text-white selection:bg-white/20">
+        {children}
+      </div>
+    </SessionProviderWrapper>
   );
 }

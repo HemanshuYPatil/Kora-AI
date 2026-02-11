@@ -1,8 +1,9 @@
-﻿"use client";
+"use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useSession, signOut } from "next-auth/react";
 import { gsap, useGSAP } from "@/lib/gsap";
 import {
   ArrowUp,
@@ -38,6 +39,7 @@ import {
   X,
   Link2,
   Clock3,
+  LogOut,
   type LucideIcon,
 } from "lucide-react";
 import hljs from "highlight.js/lib/core";
@@ -72,6 +74,10 @@ import {
   type ApiProviderStoredConfig,
   type ApiServicesStoragePayload,
 } from "@/lib/api-services";
+import {
+  DEFAULT_FREE_MODEL_ID,
+  FREE_PROVIDER_MODEL_DISPLAY_NAME_BY_ID,
+} from "@/lib/free-provider-models";
 
 type ThreadRecord = {
   id: string;
@@ -101,12 +107,70 @@ type StreamEvent = {
   threadId?: string;
   token?: string;
   message?: string;
+  model?: string;
+  provider?: string;
+  event?: AgentRunEvent;
+  assistantMessageId?: string;
+  createdAt?: number;
+};
+
+type AgentRunEvent =
+  | {
+      type: "status";
+      message: string;
+    }
+  | {
+      type: "tool_start";
+      step: number;
+      toolCallId: string;
+      toolName: string;
+      toolDisplayName?: string;
+      args: Record<string, unknown>;
+    }
+  | {
+      type: "tool_result";
+      step: number;
+      toolCallId: string;
+      toolName: string;
+      toolDisplayName?: string;
+      ok: boolean;
+      result: unknown;
+      durationMs: number;
+    };
+
+type AgentToolExecutionState = {
+  id: string;
+  step: number;
+  toolName: string;
+  argsPreview: string;
+  status: "running" | "done" | "failed";
+  durationMs: number | null;
+  resultPreview: string;
+};
+
+type AgentProcessStepState = {
+  id: string;
+  message: string;
+  status: "running" | "done" | "failed";
+};
+
+type AgentNarrationLineState = {
+  id: string;
+  text: string;
+  isTyping: boolean;
 };
 
 type HeroCopy = {
   id: string;
   title: string;
   subtitle: string;
+};
+
+type HeroPromptCategory = {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  prompts: string[];
 };
 
 type ComposerModelGroup = {
@@ -296,13 +360,29 @@ function writePinnedThreadIdsToStorage(ids: string[]) {
   }
 }
 
-function buildComposerModelGroupsFromPayload(payload: ApiServicesStoragePayload | null): ComposerModelGroup[] {
-  if (!payload?.providers) {
-    return [];
-  }
+function getModelDisplayName(modelId: string) {
+  return MODEL_DISPLAY_NAME_BY_ID[modelId] ?? modelId;
+}
 
+const DEFAULT_MODEL_PROVIDER_ID: ApiProviderId = "free-model";
+
+function buildComposerModelGroupsFromPayload(payload: ApiServicesStoragePayload | null): ComposerModelGroup[] {
   const now = Date.now();
   return API_PROVIDER_CATALOG.flatMap((provider) => {
+    if (provider.id === DEFAULT_MODEL_PROVIDER_ID) {
+      return [
+        {
+          providerId: provider.id,
+          providerLabel: provider.label,
+          models: [...provider.models],
+        },
+      ];
+    }
+
+    if (!payload?.providers) {
+      return [];
+    }
+
     const providerConfig = payload.providers?.[provider.id];
     if (!providerConfig?.apiKeySha256?.trim()) {
       return [];
@@ -344,6 +424,64 @@ const heroCopyOptions: HeroCopy[] = [
   },
 ];
 
+const heroPromptCategories: HeroPromptCategory[] = [
+  {
+    id: "create-mcp",
+    label: "Create MCP",
+    icon: SquarePen,
+    prompts: [
+      "Build a TypeScript MCP server for GitHub issues with list, create, and close tools.",
+      "Generate a Python MCP server that reads Notion pages and returns concise summaries.",
+      "Scaffold an MCP server that wraps my CRM REST API with typed input and output schemas.",
+      "Create an MCP server for Slack messages with secure auth and pagination support.",
+    ],
+  },
+  {
+    id: "learn-mcp",
+    label: "Learn MCP",
+    icon: ListChecks,
+    prompts: [
+      "Explain MCP architecture in simple terms and show the minimum server structure.",
+      "Teach me the difference between MCP tools, resources, and prompts with examples.",
+      "Give me a step-by-step checklist from MCP idea to production deployment.",
+      "Compare Python vs TypeScript for MCP servers and recommend one for a solo founder.",
+    ],
+  },
+  {
+    id: "integrate-apis",
+    label: "Integrate APIs",
+    icon: Server,
+    prompts: [
+      "Design an MCP adapter for Slack and Jira so I can create tickets from chat.",
+      "Map my custom REST endpoints into MCP tools with validation-ready JSON schemas.",
+      "Show how to handle API keys, refresh tokens, and secret storage in MCP safely.",
+      "Plan an MCP server that combines HubSpot contacts with Gmail activity.",
+    ],
+  },
+  {
+    id: "debug-mcp",
+    label: "Debug MCP",
+    icon: Wrench,
+    prompts: [
+      "My MCP tool calls time out. Help me add tracing and isolate the bottleneck.",
+      "Review an MCP error-handling strategy with retries, backoff, and safe fallbacks.",
+      "Give me a local test script to validate MCP tool responses before deployment.",
+      "Help me harden JSON schema validation for noisy third-party API payloads.",
+    ],
+  },
+  {
+    id: "kora-picks",
+    label: "Kora picks",
+    icon: Sparkles,
+    prompts: [
+      "Propose 3 high-impact MCP server ideas I can ship this week.",
+      "Suggest an MCP MVP for my SaaS to improve onboarding and support automation.",
+      "Draft a launch checklist for publishing a reusable community MCP template.",
+      "Design a monetizable MCP workflow for small product teams.",
+    ],
+  },
+];
+
 function pickRandomHeroCopy(excludeId?: string): HeroCopy {
   const pool = excludeId ? heroCopyOptions.filter((item) => item.id !== excludeId) : heroCopyOptions;
   const source = pool.length > 0 ? pool : heroCopyOptions;
@@ -360,21 +498,32 @@ async function parseStream(response: Response, onEvent: (event: StreamEvent) => 
   let buffer = "";
   let completed = false;
 
+  const parseDataPayload = (raw: string) => {
+    try {
+      onEvent(JSON.parse(raw) as StreamEvent);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const processBlock = (block: string) => {
     const lines = block
-      .split("\n")
-      .map((line) => line.trim())
+      .split(/\r?\n/)
+      .map((line) => line.trimStart())
       .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).trim());
+      .map((line) => line.slice(5).trimStart());
 
     if (lines.length === 0) {
       return;
     }
 
-    try {
-      onEvent(JSON.parse(lines.join("\n")) as StreamEvent);
-    } catch {
-      // Ignore malformed SSE payloads.
+    if (parseDataPayload(lines.join("\n"))) {
+      return;
+    }
+
+    for (const line of lines) {
+      parseDataPayload(line);
     }
   };
 
@@ -387,7 +536,7 @@ async function parseStream(response: Response, onEvent: (event: StreamEvent) => 
       }
 
       buffer += decoder.decode(value, { stream: true });
-      const blocks = buffer.split("\n\n");
+      const blocks = buffer.split(/\r?\n\r?\n/);
       buffer = blocks.pop() ?? "";
 
       for (const block of blocks) {
@@ -425,6 +574,8 @@ async function readJsonResponse<T>(response: Response): Promise<T | null> {
 
 type AssistantContentBlock =
   | { id: string; kind: "paragraph"; text: string }
+  | { id: string; kind: "heading"; text: string; level: number }
+  | { id: string; kind: "link"; url: string }
   | { id: string; kind: "unordered-list"; items: string[] }
   | { id: string; kind: "ordered-list"; items: string[]; start: number }
   | { id: string; kind: "table"; headers: string[]; rows: string[][] }
@@ -434,9 +585,13 @@ type WorkingListBlock =
   | { kind: "unordered-list"; items: string[] }
   | { kind: "ordered-list"; items: string[]; start: number };
 
+type LinkLineSegment = { kind: "paragraph"; text: string } | { kind: "link"; url: string };
+
 const orderedListLinePattern = /^\s*(\d+)[.)]\s+(.+)$/;
-const unorderedListLinePattern = /^\s*(?:[-*•])\s+(.+)$/;
+const unorderedListLinePattern = /^\s*(?:[-*\u2022])\s+(.+)$/;
 const listContinuationLinePattern = /^\s{2,}(.+)$/;
+const markdownHeadingLinePattern = /^\s{0,3}(#{1,6})\s*(\S.*)$/;
+const inlineUrlTokenPattern = /https?:\/\/[^\s<>"'`]+/gi;
 const markdownTableSeparatorCellPattern = /^:?-{3,}:?$/;
 const fencedCodeLinePattern = /^```([\w+-]+)?\s*$/;
 const codeLanguageAliases: Record<string, string> = {
@@ -607,6 +762,43 @@ function parseMarkdownTableFromLines(lines: string[]): { headers: string[]; rows
   return { headers, rows };
 }
 
+function splitLineIntoLinkSegments(line: string): LinkLineSegment[] {
+  const segments: LinkLineSegment[] = [];
+  let cursor = 0;
+  let punctuationCarry = "";
+
+  for (const match of line.matchAll(inlineUrlTokenPattern)) {
+    const matchedText = match[0];
+    const startIndex = match.index ?? -1;
+    if (!matchedText || startIndex < 0) {
+      continue;
+    }
+
+    const beforeText = `${punctuationCarry}${line.slice(cursor, startIndex)}`.trim();
+    punctuationCarry = "";
+    if (beforeText) {
+      segments.push({ kind: "paragraph", text: beforeText });
+    }
+
+    const cleanedUrl = matchedText.replace(/[),.;!?]+$/g, "");
+    if (cleanedUrl) {
+      segments.push({ kind: "link", url: cleanedUrl });
+      punctuationCarry = matchedText.slice(cleanedUrl.length);
+    } else {
+      punctuationCarry = matchedText;
+    }
+
+    cursor = startIndex + matchedText.length;
+  }
+
+  const trailingText = `${punctuationCarry}${line.slice(cursor)}`.trim();
+  if (trailingText) {
+    segments.push({ kind: "paragraph", text: trailingText });
+  }
+
+  return segments;
+}
+
 function parseAssistantContent(text: string): AssistantContentBlock[] {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const blocks: AssistantContentBlock[] = [];
@@ -703,6 +895,23 @@ function parseAssistantContent(text: string): AssistantContentBlock[] {
       continue;
     }
 
+    const headingMatch = trimmed.match(markdownHeadingLinePattern);
+    if (headingMatch) {
+      const headingMarker = headingMatch[1];
+      const headingText = headingMatch[2]?.trim();
+      if (headingMarker && headingText) {
+        flushParagraph();
+        flushList();
+        blocks.push({
+          id: `block-${blocks.length}`,
+          kind: "heading",
+          text: headingText,
+          level: Math.min(headingMarker.length, 6),
+        });
+        continue;
+      }
+    }
+
     const nextRawLine = lineIndex + 1 < lines.length ? lines[lineIndex + 1] : null;
     const nextLine = nextRawLine ? nextRawLine.replace(/\t/g, "    ") : null;
     const headerCells = line.includes("|") ? splitMarkdownTableCells(line) : [];
@@ -793,6 +1002,29 @@ function parseAssistantContent(text: string): AssistantContentBlock[] {
       continue;
     }
 
+    const linkSegments = splitLineIntoLinkSegments(line);
+    if (linkSegments.some((segment) => segment.kind === "link")) {
+      flushParagraph();
+      flushList();
+
+      for (const segment of linkSegments) {
+        if (segment.kind === "link") {
+          blocks.push({
+            id: `block-${blocks.length}`,
+            kind: "link",
+            url: segment.url,
+          });
+        } else {
+          blocks.push({
+            id: `block-${blocks.length}`,
+            kind: "paragraph",
+            text: segment.text,
+          });
+        }
+      }
+      continue;
+    }
+
     flushList();
     paragraphLines.push(line);
   }
@@ -801,6 +1033,165 @@ function parseAssistantContent(text: string): AssistantContentBlock[] {
   flushList();
 
   return blocks;
+}
+
+function renderAssistantInlineText(text: string, keyPrefix: string): ReactNode[] {
+  const inlinePattern = /\*\*(.+?)\*\*|''(.+?)''|""(.+?)""|`([^`\n]+?)`|(https?:\/\/[^\s<>"'`]+)/g;
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  let tokenIndex = 0;
+
+  for (const match of text.matchAll(inlinePattern)) {
+    const fullMatch = match[0];
+    const start = match.index ?? -1;
+    if (!fullMatch || start < 0) {
+      continue;
+    }
+
+    if (start > cursor) {
+      nodes.push(text.slice(cursor, start));
+    }
+
+    const strongText = match[1]?.trim();
+    if (strongText) {
+      nodes.push(
+        <strong key={`${keyPrefix}-strong-${tokenIndex}`} className="assistant-inline-strong">
+          {strongText}
+        </strong>
+      );
+      cursor = start + fullMatch.length;
+      tokenIndex += 1;
+      continue;
+    }
+
+    const quoteText = match[2]?.trim();
+    if (quoteText) {
+      nodes.push(
+        <em key={`${keyPrefix}-quote-${tokenIndex}`} className="assistant-inline-quote">
+          {quoteText}
+        </em>
+      );
+      cursor = start + fullMatch.length;
+      tokenIndex += 1;
+      continue;
+    }
+
+    const doubleQuoteText = match[3]?.trim();
+    if (doubleQuoteText) {
+      nodes.push(
+        <em key={`${keyPrefix}-dquote-${tokenIndex}`} className="assistant-inline-quote">
+          {doubleQuoteText}
+        </em>
+      );
+      cursor = start + fullMatch.length;
+      tokenIndex += 1;
+      continue;
+    }
+
+    const inlineCodeText = match[4]?.trim();
+    if (inlineCodeText) {
+      nodes.push(
+        <code key={`${keyPrefix}-code-${tokenIndex}`} className="assistant-inline-code">
+          {inlineCodeText}
+        </code>
+      );
+      cursor = start + fullMatch.length;
+      tokenIndex += 1;
+      continue;
+    }
+
+    const rawUrlText = match[5]?.trim();
+    if (rawUrlText) {
+      const cleanedUrl = rawUrlText.replace(/[),.;!?]+$/g, "");
+      const trailingPunctuation = rawUrlText.slice(cleanedUrl.length);
+
+      if (cleanedUrl) {
+        nodes.push(
+          <span key={`${keyPrefix}-url-${tokenIndex}`} className="assistant-inline-link-chip">
+            <a
+              href={cleanedUrl}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="assistant-inline-link"
+            >
+              {cleanedUrl}
+            </a>
+            <button
+              type="button"
+              className="assistant-inline-link-copy"
+              aria-label={`Copy URL ${cleanedUrl}`}
+              title="Copy URL"
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+                  return;
+                }
+                void navigator.clipboard.writeText(cleanedUrl).catch(() => {});
+              }}
+            >
+              <Copy className="h-3 w-3" />
+            </button>
+          </span>
+        );
+
+        if (trailingPunctuation) {
+          nodes.push(trailingPunctuation);
+        }
+
+        cursor = start + fullMatch.length;
+        tokenIndex += 1;
+        continue;
+      }
+    }
+  }
+
+  if (cursor < text.length) {
+    nodes.push(text.slice(cursor));
+  }
+
+  return nodes.length > 0 ? nodes : [text];
+}
+
+function AssistantUrlBlock({ url }: { url: string }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = useCallback(() => {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      return;
+    }
+
+    void navigator.clipboard
+      .writeText(url)
+      .then(() => setCopied(true))
+      .catch(() => {});
+  }, [url]);
+
+  useEffect(() => {
+    if (!copied) {
+      return;
+    }
+
+    const timerId = window.setTimeout(() => setCopied(false), 1600);
+    return () => window.clearTimeout(timerId);
+  }, [copied]);
+
+  return (
+    <div className="assistant-url-block">
+      <a href={url} target="_blank" rel="noreferrer noopener" className="assistant-url-block-link">
+        {url}
+      </a>
+      <button
+        type="button"
+        onClick={handleCopy}
+        className="assistant-url-block-copy"
+        aria-label={copied ? "URL copied" : `Copy URL ${url}`}
+        title={copied ? "Copied" : "Copy URL"}
+      >
+        {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+      </button>
+    </div>
+  );
 }
 
 function AssistantCodeBlock({
@@ -925,6 +1316,9 @@ const collapsedSidebarWidth = 62;
 const THREADS_CACHE_TTL_MS = 120_000;
 const MESSAGES_CACHE_TTL_MS = 120_000;
 const FOCUS_REFRESH_THROTTLE_MS = 45_000;
+const MODEL_DISPLAY_NAME_BY_ID: Readonly<Record<string, string>> = {
+  ...FREE_PROVIDER_MODEL_DISPLAY_NAME_BY_ID,
+};
 const SESSION_SELECTED_MODEL_KEY = "kora.chat.selected-model.v1";
 const SESSION_SELECTED_PROVIDER_KEY = "kora.chat.selected-provider.v1";
 const settingsSections = [
@@ -1012,6 +1406,125 @@ function getChatWorkspaceSharedStore(): ChatWorkspaceSharedStore {
 }
 
 const sharedChatStore = getChatWorkspaceSharedStore();
+
+function safeJsonPreview(value: unknown, maxLength = 120) {
+  if (typeof value === "undefined") {
+    return "";
+  }
+
+  let serialized = "";
+  try {
+    serialized = JSON.stringify(value);
+  } catch {
+    serialized = String(value);
+  }
+
+  if (!serialized) {
+    return "";
+  }
+
+  return serialized.length > maxLength ? `${serialized.slice(0, Math.max(maxLength - 3, 1))}...` : serialized;
+}
+
+function formatToolLabel(toolName: string, toolDisplayName?: string) {
+  const preferred = typeof toolDisplayName === "string" ? toolDisplayName.trim() : "";
+  if (preferred) {
+    return preferred;
+  }
+
+  const compact = toolName.trim();
+  if (!compact) {
+    return "Tool";
+  }
+
+  const normalized = compact
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_./-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!normalized) {
+    return compact;
+  }
+
+  return normalized
+    .split(" ")
+    .map((token) => token[0]!.toUpperCase() + token.slice(1).toLowerCase())
+    .join(" ");
+}
+
+function normalizeProcessMessage(message: string) {
+  return message.replace(/\s+/g, " ").trim();
+}
+
+function createAgentProcessStep(
+  message: string,
+  status: AgentProcessStepState["status"]
+): AgentProcessStepState {
+  return {
+    id: `agent-process-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    message,
+    status,
+  };
+}
+
+function appendAgentProcessStep(
+  current: AgentProcessStepState[],
+  message: string,
+  status: AgentProcessStepState["status"] = "running"
+) {
+  const normalized = normalizeProcessMessage(message);
+  if (!normalized) {
+    return current;
+  }
+
+  if (current.length === 0) {
+    return [createAgentProcessStep(normalized, status)];
+  }
+
+  const previous = current[current.length - 1]!;
+  if (previous.message.toLowerCase() === normalized.toLowerCase()) {
+    if (previous.status === status) {
+      return current;
+    }
+    return [...current.slice(0, -1), { ...previous, status }];
+  }
+
+  const finalized =
+    previous.status === "running"
+      ? [...current.slice(0, -1), { ...previous, status: "done" as const }]
+      : current;
+
+  return [...finalized, createAgentProcessStep(normalized, status)];
+}
+
+function markAllRunningProcessStepsDone(current: AgentProcessStepState[]) {
+  return current.map((step) =>
+    step.status === "running"
+      ? {
+          ...step,
+          status: "done" as const,
+        }
+      : step
+  );
+}
+
+function AgentStateShinyText({ label }: { label: string }) {
+  const shimmerWidth = Math.max(420, label.length * 16);
+  return (
+    <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#17181a]/95 px-3.5 py-1.5">
+      <Loader2 className="h-3.5 w-3.5 animate-spin text-white/60" />
+      <AnimatedShinyText
+        shimmerWidth={shimmerWidth}
+        shimmerDuration={2.9}
+        className="mx-0 max-w-none text-[12.5px] font-semibold tracking-[0.01em]"
+        textClassName="text-white/50"
+      >
+        {label}
+      </AnimatedShinyText>
+    </div>
+  );
+}
 
 type TraceRow = {
   id: string;
@@ -1268,8 +1781,13 @@ function DashboardSidebar({
   onDeleteConversation: (id: string, title: string) => void;
   onOpenFeedback: () => void;
 }) {
+  const { data: session } = useSession();
   const sidebarRef = useRef<HTMLDivElement>(null);
   const hasRecentConversations = conversations.length > 0;
+  
+  const userName = session?.user?.name || "User";
+  const userEmail = session?.user?.email || "";
+  const userImage = session?.user?.image;
 
   useGSAP(
     () => {
@@ -1480,60 +1998,83 @@ function DashboardSidebar({
         )}
       </div>
 
-      <div className="mt-auto flex w-full shrink-0 justify-center border-t border-white/[0.05] p-2.5">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              aria-label="Open settings and help menu"
-              className={cn(
-                "sidebar-anim buttery-bounce group relative flex h-11 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-all hover:bg-white/6 hover:text-white data-[state=open]:bg-white/[0.08] data-[state=open]:text-white",
-                isSettingsView && "bg-white/[0.08] text-white"
-              )}
-            >
-              <span className="pointer-events-none absolute left-0 top-0 flex h-11 w-10 items-center justify-center">
-                <Settings size={20} className="sidebar-icon buttery-bounce shrink-0" />
-              </span>
-              <span
+<div className="mt-auto flex w-full shrink-0 justify-center border-t border-white/[0.05] p-2.5">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label="Open user menu"
                 className={cn(
-                  "ml-10 truncate whitespace-nowrap pr-3 text-[15px] font-medium",
-                  sidebarTransitionClass,
-                  isExpanded ? "max-w-[220px] translate-x-0 pl-3 opacity-100" : "max-w-0 -translate-x-1 pl-0 opacity-0"
+                  "sidebar-anim buttery-bounce group relative flex h-11 w-full cursor-pointer items-center overflow-hidden rounded-xl text-white/70 transition-all hover:bg-white/6 hover:text-white data-[state=open]:bg-white/[0.08] data-[state=open]:text-white",
+                  isSettingsView && "bg-white/[0.08] text-white"
                 )}
               >
-                Settings & help
-              </span>
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            side="top"
-            align={isExpanded ? "start" : "center"}
-            sideOffset={8}
-            collisionPadding={10}
-            className="w-60 rounded-2xl border border-white/12 bg-[#171717]/95 p-1.5 text-white shadow-[0_18px_46px_rgba(0,0,0,0.5)] backdrop-blur-xl"
-          >
-            <DropdownMenuItem
-              asChild
-              className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white"
+                <span className="pointer-events-none absolute left-0 top-0 flex h-11 w-10 items-center justify-center">
+                  {userImage ? (
+                    <img
+                      src={userImage}
+                      alt={userName}
+                      className="sidebar-icon buttery-bounce h-6 w-6 shrink-0 rounded-full object-cover"
+                    />
+                  ) : (
+                    <div className="sidebar-icon buttery-bounce flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white/10 text-[10px] font-medium text-white/80">
+                      {userName.charAt(0).toUpperCase()}
+                    </div>
+                  )}
+                </span>
+                <span
+                  className={cn(
+                    "ml-10 flex min-w-0 flex-col justify-center truncate whitespace-nowrap pr-3",
+                    sidebarTransitionClass,
+                    isExpanded ? "max-w-[220px] translate-x-0 pl-3 opacity-100" : "max-w-0 -translate-x-1 pl-0 opacity-0"
+                  )}
+                >
+                  <span className="truncate text-left text-[14px] font-medium leading-tight text-white/92">
+                    {userName}
+                  </span>
+                  <span className="truncate text-left text-[12px] leading-tight text-white/50">
+                    {userEmail}
+                  </span>
+                </span>
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              side="top"
+              align={isExpanded ? "start" : "center"}
+              sideOffset={8}
+              collisionPadding={10}
+              className="w-60 rounded-2xl border border-white/12 bg-[#171717]/95 p-1.5 text-white shadow-[0_18px_46px_rgba(0,0,0,0.5)] backdrop-blur-xl"
             >
-              <Link href="/settings" className="flex items-center">
-                <Settings className="mr-2 h-4 w-4 text-white/70" />
-                <span>Settings</span>
-              </Link>
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={onOpenFeedback}
-              className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white"
-            >
-              <MessageSquareText className="mr-2 h-4 w-4 text-white/70" />
-              <span>Feedback</span>
-            </DropdownMenuItem>
-            <DropdownMenuSeparator className="my-1 bg-white/10" />
-            <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white">
-              <LifeBuoy className="mr-2 h-4 w-4 text-white/70" />
-              <span>Help center</span>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
+              <DropdownMenuItem
+                asChild
+                className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white"
+              >
+                <Link href="/settings" className="flex items-center">
+                  <Settings className="mr-2 h-4 w-4 text-white/70" />
+                  <span>Settings</span>
+                </Link>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={onOpenFeedback}
+                className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white"
+              >
+                <MessageSquareText className="mr-2 h-4 w-4 text-white/70" />
+                <span>Feedback</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator className="my-1 bg-white/10" />
+              <DropdownMenuItem className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white">
+                <LifeBuoy className="mr-2 h-4 w-4 text-white/70" />
+                <span>Help center</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator className="my-1 bg-white/10" />
+              <DropdownMenuItem
+                onSelect={() => signOut()}
+                className="buttery-bounce cursor-pointer rounded-lg border border-transparent px-3 py-2.5 text-[13px] text-white/85 focus:border-white/[0.1] focus:bg-white/[0.08] focus:text-white"
+              >
+                <LogOut className="mr-2 h-4 w-4 text-white/70" />
+                <span>Log out</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
         </DropdownMenu>
       </div>
     </aside>
@@ -1545,16 +2086,20 @@ function ChatMessageItem({
   onRepeat,
   isGenerating = false,
   rowClassName,
+  assistantInlineMeta,
 }: {
   message: MessageRecord;
   onRepeat: (text: string) => void;
   isGenerating?: boolean;
   rowClassName?: string;
+  assistantInlineMeta?: ReactNode;
 }) {
   const isUser = message.role === "user";
   const [animatedText, setAnimatedText] = useState(message.text);
   const assistantText = isUser || !isGenerating ? message.text : animatedText;
-  const hideUntilFirstToken = !isUser && isGenerating && message.text.length === 0 && animatedText.length === 0;
+  const hasInlineMeta = !!assistantInlineMeta;
+  const hideUntilFirstToken =
+    !isUser && isGenerating && message.text.length === 0 && animatedText.length === 0 && !hasInlineMeta;
   const assistantBlocks = useMemo(
     () => (isUser ? [] : parseAssistantContent(assistantText)),
     [assistantText, isUser]
@@ -1611,10 +2156,30 @@ function ChatMessageItem({
               {assistantBlocks.map((block) => {
                 if (block.kind === "paragraph") {
                   return (
-                    <p key={block.id} className="whitespace-pre-wrap">
-                      {block.text}
+                    <p key={block.id} className="whitespace-pre-wrap break-words">
+                      {renderAssistantInlineText(block.text, `${block.id}-paragraph`)}
                     </p>
                   );
+                }
+
+                if (block.kind === "heading") {
+                  return (
+                    <h3
+                      key={block.id}
+                      className={cn(
+                        "assistant-heading",
+                        block.level <= 2 && "assistant-heading--lg",
+                        block.level === 3 && "assistant-heading--md",
+                        block.level >= 4 && "assistant-heading--sm"
+                      )}
+                    >
+                      {renderAssistantInlineText(block.text, `${block.id}-heading`)}
+                    </h3>
+                  );
+                }
+
+                if (block.kind === "link") {
+                  return <AssistantUrlBlock key={block.id} url={block.url} />;
                 }
 
                 if (block.kind === "ordered-list") {
@@ -1626,7 +2191,7 @@ function ChatMessageItem({
                     >
                       {block.items.map((item, index) => (
                         <li key={`${block.id}-item-${index}`} className="pl-1">
-                          {item}
+                          {renderAssistantInlineText(item, `${block.id}-ordered-item-${index}`)}
                         </li>
                       ))}
                     </ol>
@@ -1656,7 +2221,7 @@ function ChatMessageItem({
                                   key={`${block.id}-header-${index}`}
                                   className="sticky top-0 z-10 border-b border-white/12 bg-[linear-gradient(180deg,rgba(20,20,20,0.98),rgba(16,16,16,0.93))] px-3 py-2.5 text-left text-[11.5px] font-semibold uppercase tracking-[0.06em] text-white/72 backdrop-blur supports-[backdrop-filter]:bg-[#141414]/82"
                                 >
-                                  {header}
+                                  {renderAssistantInlineText(header, `${block.id}-header-${index}`)}
                                 </th>
                               ))}
                             </tr>
@@ -1689,7 +2254,10 @@ function ChatMessageItem({
                                         isDenseTable ? "max-w-[13rem]" : "max-w-[17rem]"
                                       )}
                                     >
-                                      {cell}
+                                      {renderAssistantInlineText(
+                                        cell,
+                                        `${block.id}-row-${rowIndex}-cell-${cellIndex}`
+                                      )}
                                     </td>
                                   ))}
                                 </tr>
@@ -1710,13 +2278,14 @@ function ChatMessageItem({
                   <ul key={block.id} className="ml-5 list-disc space-y-1.5 marker:text-white/55">
                     {block.items.map((item, index) => (
                       <li key={`${block.id}-item-${index}`} className="pl-1">
-                        {item}
+                        {renderAssistantInlineText(item, `${block.id}-unordered-item-${index}`)}
                       </li>
                     ))}
                   </ul>
                 );
               })}
             </div>
+            {assistantInlineMeta ? <div className="mt-4 w-full">{assistantInlineMeta}</div> : null}
           </div>
         )}
 
@@ -1768,16 +2337,18 @@ function ChatLoadingIndicator({
   className?: string;
 }) {
   const isThinking = variant === "thinking";
+  const shimmerWidth = Math.max(360, label.length * 14);
 
   if (isThinking) {
     return (
       <div className={cn("chat-row flex w-full justify-center", className)}>
         <div role="status" aria-live="polite" className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#17181a]/88 px-3.5 py-1.5">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-white/72" />
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-white/60" />
           <AnimatedShinyText
-            shimmerWidth={96}
-            animationDuration={1.9}
-            className="[background-image:linear-gradient(110deg,rgba(255,255,255,0.24),rgba(255,255,255,0.95),rgba(255,255,255,0.24))] mx-0 max-w-none text-[12px] font-medium tracking-[0.01em]"
+            shimmerWidth={shimmerWidth}
+            shimmerDuration={2.7}
+            className="mx-0 max-w-none text-[12px] font-medium tracking-[0.01em]"
+            textClassName="text-white/48"
           >
             {label}
           </AnimatedShinyText>
@@ -2084,150 +2655,168 @@ function SettingsWorkspacePanel({
   );
 }
 
-function ToolExecutionPanel() {
-  const completedPlanCount = toolPlanItems.filter((item) => item.state === "done").length;
-  const selectedToolCount = toolSelectionItems.filter((item) => item.selected).length;
-  const planRows: TraceRow[] = toolPlanItems.map((item, index) => ({
-    id: item.id,
-    badge: String(index + 1),
-    title: item.label,
-    detail:
-      index === 0
-        ? "Normalize the city and country from user request."
-        : index === 1
-          ? "Choose MCP weather tool with best schema match."
-          : "Compose concise response from tool payload.",
-    meta: item.state === "done" ? "Done" : "Pending",
-    metaTone: item.state === "done" ? "success" : "default",
-    state: item.state === "done" ? "done" : "queued",
-  }));
-
-  const selectionRows: TraceRow[] = toolSelectionItems.map((tool, index) => ({
-    id: tool.id,
-    badge: `${index + 1}`,
-    title: tool.name,
-    detail: tool.note,
-    meta: tool.selected ? "Selected" : "Skipped",
-    metaTone: tool.selected ? "success" : "default",
-    state: tool.selected ? "done" : "skipped",
-  }));
-
-  const executionRows: TraceRow[] = webSearchExecution.results.map((result) => ({
-    id: result.id,
-    badge: result.source,
-    title: result.title,
-    detail:
-      result.id === "r3"
-        ? "Extracting and validating details from source."
-        : result.id === "r4" || result.id === "r5"
-          ? "Waiting in queue for next fetch cycle."
-          : "Indexed and added to result context.",
+function ToolExecutionPanel({
+  narrationLines,
+  processSteps,
+  toolExecutions,
+  agentStatusMessage,
+  isStreaming,
+  inline = false,
+}: {
+  narrationLines: AgentNarrationLineState[];
+  processSteps: AgentProcessStepState[];
+  toolExecutions: AgentToolExecutionState[];
+  agentStatusMessage: string | null;
+  isStreaming: boolean;
+  inline?: boolean;
+}) {
+  const processRows: TraceRow[] = processSteps.map((step, index) => ({
+    id: step.id,
+    badge: `S${index + 1}`,
+    title: step.message,
     meta:
-      result.id === "r3" ? "Running" : result.id === "r4" || result.id === "r5" ? "Queued" : result.domain,
-    metaTone: result.id === "r3" ? "accent" : result.id === "r4" || result.id === "r5" ? "default" : "success",
-    state: result.id === "r3" ? "running" : result.id === "r4" || result.id === "r5" ? "queued" : "done",
+      step.status === "running"
+        ? "Running"
+        : step.status === "failed"
+          ? "Failed"
+          : "Done",
+    metaTone:
+      step.status === "running"
+        ? "accent"
+        : step.status === "failed"
+          ? "default"
+          : "success",
+    state:
+      step.status === "running"
+        ? "running"
+        : step.status === "failed"
+          ? "skipped"
+          : "done",
   }));
 
-  const executionTimeline: AgentTimelineItem[] = [
-    {
-      id: "trace-plan",
-      kind: "trace",
-      data: {
-        id: "trace-plan",
-        title: "Planned the workflow",
-        query: "Mapped execution path before calling any MCP tool.",
-        countLabel: `${completedPlanCount}/${toolPlanItems.length} items`,
-        status: "completed",
-        statusDetail: "3 tasks complete",
-        completionLabel: "Plan ready",
-        icon: ListChecks,
-        rows: planRows,
-      },
-    },
-    {
-      id: "note-after-plan",
-      kind: "note",
-      message: "Agent validated the plan and prepared tool shortlist.",
-    },
-    {
-      id: "trace-selection",
-      kind: "trace",
-      data: {
-        id: "trace-selection",
-        title: "Selected tools",
-        query: "Evaluated available tools and kept only relevant matches.",
-        countLabel: `${selectedToolCount}/${toolSelectionItems.length} selected`,
-        status: "completed",
-        statusDetail: "Primary tool locked",
-        completionLabel: "Selection complete",
-        icon: Wrench,
-        rows: selectionRows,
-      },
-    },
-    {
-      id: "note-after-selection",
-      kind: "note",
-      message: "Chosen tool queued. Agent started live execution.",
-    },
-    {
-      id: "trace-execution",
-      kind: "trace",
-      data: {
-        id: "trace-execution",
-        title: webSearchExecution.label,
-        query: webSearchExecution.query,
-        countLabel: `${webSearchExecution.results.length} results`,
-        status: "running",
-        statusDetail: "2/5 processed",
-        completionLabel: "Execution in progress",
-        icon: Globe,
-        rows: executionRows,
-      },
-    },
-  ];
+  const processRunningCount = processSteps.filter((step) => step.status === "running").length;
+  const processCompletedCount = processSteps.filter((step) => step.status !== "running").length;
+  const processStatus: TraceSectionData["status"] =
+    processRunningCount > 0
+      ? "running"
+      : processSteps.length > 0
+        ? "completed"
+        : "queued";
 
-  const traceItems = executionTimeline.filter(
-    (item): item is Extract<AgentTimelineItem, { kind: "trace" }> => item.kind === "trace"
-  );
+  const processSection: TraceSectionData = {
+    id: "trace-agent-process",
+    title: "Agent process",
+    query: agentStatusMessage ?? "Preparing step-by-step execution plan.",
+    countLabel: `${processCompletedCount}/${processSteps.length || 0} steps`,
+    status: processStatus,
+    statusDetail:
+      processStatus === "running"
+        ? "In progress"
+        : processStatus === "completed"
+          ? "Process complete"
+          : "Queued",
+    completionLabel:
+      processStatus === "running"
+        ? "Working through plan"
+        : processStatus === "completed"
+          ? "Plan complete"
+          : "Awaiting start",
+    icon: BrainCircuit,
+    rows: processRows,
+  };
 
-  const [openSections, setOpenSections] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(traceItems.map((item) => [item.id, item.id !== "trace-selection"]))
-  );
+  const toolRows: TraceRow[] = toolExecutions.map((toolExecution, index) => ({
+    id: toolExecution.id,
+    badge: String(toolExecution.step || index + 1),
+    title: toolExecution.toolName,
+    detail:
+      toolExecution.status === "running"
+        ? toolExecution.argsPreview
+        : toolExecution.resultPreview || toolExecution.argsPreview,
+    meta:
+      toolExecution.status === "running"
+        ? "Running"
+        : toolExecution.status === "failed"
+          ? "Failed"
+          : toolExecution.durationMs !== null
+            ? `${toolExecution.durationMs}ms`
+            : "Done",
+    metaTone:
+      toolExecution.status === "running"
+        ? "accent"
+        : toolExecution.status === "failed"
+          ? "default"
+          : "success",
+    state:
+      toolExecution.status === "running"
+        ? "running"
+        : toolExecution.status === "failed"
+          ? "skipped"
+          : "done",
+  }));
 
-  const toggleSection = (key: string) => {
-    setOpenSections((previous) => ({ ...previous, [key]: !previous[key] }));
+  const runningCount = toolExecutions.filter((toolExecution) => toolExecution.status === "running").length;
+  const completedCount = toolExecutions.filter((toolExecution) => toolExecution.status !== "running").length;
+  const status: TraceSectionData["status"] =
+    runningCount > 0
+      ? "running"
+      : toolExecutions.length > 0
+        ? "completed"
+        : isStreaming
+          ? "running"
+          : "queued";
+
+  const toolSection: TraceSectionData = {
+    id: "trace-live-tools",
+    title: "Tool execution",
+    query: agentStatusMessage ?? "Waiting for tool activity.",
+    countLabel: `${completedCount}/${toolExecutions.length || 0} steps`,
+    status,
+    statusDetail:
+      status === "running"
+        ? runningCount > 0
+          ? `${runningCount} running`
+          : "Waiting for first tool call"
+        : status === "completed"
+          ? "All tool calls finished"
+          : "Queued",
+    completionLabel:
+      status === "running"
+        ? "Execution in progress"
+        : status === "completed"
+          ? "Execution complete"
+          : "Awaiting execution",
+    icon: Wrench,
+    rows: toolRows,
   };
 
   return (
-    <section className="chat-row">
-      <div className="space-y-1.5">
-        {executionTimeline.map((item, index) => (
-          <div key={item.id} className={cn("relative pl-8", item.kind === "note" && "py-0.5")}>
-            {index < executionTimeline.length - 1 && (
-              <span
-                className={cn(
-                  "absolute left-[10px] w-px bg-white/[0.14]",
-                  item.kind === "trace" ? "bottom-0 top-8" : "bottom-0 top-0"
-                )}
-              />
-            )}
-
-            {item.kind === "trace" ? (
-              <>
-                <span className="absolute left-0 top-2.5 inline-flex h-5.5 w-5.5 items-center justify-center text-white/78">
-                  <item.data.icon className="h-3.5 w-3.5" />
-                </span>
-                <TraceSection
-                  data={item.data}
-                  isOpen={openSections[item.id] ?? true}
-                  onToggle={() => toggleSection(item.id)}
-                />
-              </>
-            ) : (
-              <p className="py-2 text-[12.5px] leading-relaxed text-white/66">{item.message}</p>
-            )}
+    <section className={cn(inline ? "w-full space-y-1" : "chat-row space-y-1")}>
+      {narrationLines.length > 0 && (
+        <div className="rounded-xl border border-white/10 bg-[#111214]/80 px-3 py-2.5">
+          <div className="space-y-1.5">
+            {narrationLines.map((line) => (
+              <p key={line.id} className="text-[12.5px] leading-relaxed text-white/78">
+                {line.text}
+                {line.isTyping && <span className="ml-1 inline-block h-[1em] w-[1px] bg-[#f1b08a] animate-pulse" />}
+              </p>
+            ))}
           </div>
-        ))}
+        </div>
+      )}
+
+      <div className="relative pl-8">
+        <span className="absolute left-0 top-2.5 inline-flex h-5.5 w-5.5 items-center justify-center text-white/78">
+          <BrainCircuit className="h-3.5 w-3.5" />
+        </span>
+        <TraceSection data={processSection} isOpen={true} onToggle={() => {}} />
+      </div>
+
+      <div className="relative pl-8">
+        <span className="absolute left-0 top-2.5 inline-flex h-5.5 w-5.5 items-center justify-center text-white/78">
+          <Wrench className="h-3.5 w-3.5" />
+        </span>
+        <TraceSection data={toolSection} isOpen={true} onToggle={() => {}} />
       </div>
     </section>
   );
@@ -2253,7 +2842,6 @@ function HeaderModelPicker({
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [activeProviderId, setActiveProviderId] = useState<ApiProviderId>(API_PROVIDER_CATALOG[0]?.id ?? "openai");
-  const [hoveredProviderId, setHoveredProviderId] = useState<ApiProviderId | null>(null);
   const [providerSearchQuery, setProviderSearchQuery] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [settingsProviderId, setSettingsProviderId] = useState<ApiProviderId | null>(null);
@@ -2282,22 +2870,29 @@ function HeaderModelPicker({
     const now = providerNow;
     return API_PROVIDER_CATALOG.map((provider) => {
       const config = providerConfigMap[provider.id];
-      const hasKey = Boolean(config?.apiKeySha256?.trim());
-      const expiresAt = typeof config?.apiKeyExpiresAt === "number" ? config.apiKeyExpiresAt : null;
-      const isExpired = hasKey && expiresAt !== null && expiresAt <= now;
-      const isActive = hasKey && !isExpired;
-
-      let statusLabel = "Missing key";
-      if (isActive) {
-        statusLabel = expiresAt === null ? "Active · Never" : `Active · ${new Date(expiresAt).toLocaleDateString()}`;
-      } else if (isExpired) {
-        statusLabel = `Expired · ${new Date(expiresAt!).toLocaleDateString()}`;
+      const isFreeProvider = provider.id === DEFAULT_MODEL_PROVIDER_ID;
+      const hasKey = isFreeProvider ? true : Boolean(config?.apiKeySha256?.trim());
+      const expiresAt = isFreeProvider
+        ? null
+        : typeof config?.apiKeyExpiresAt === "number"
+          ? config.apiKeyExpiresAt
+          : null;
+      const isExpired = isFreeProvider ? false : hasKey && expiresAt !== null && expiresAt <= now;
+      const isActive = isFreeProvider ? true : hasKey && !isExpired;
+      let statusLabel = "Always available";
+      if (!isFreeProvider) {
+        statusLabel = "Missing key";
+        if (isActive) {
+          statusLabel = expiresAt === null ? "Active - Never" : "Active - " + new Date(expiresAt).toLocaleDateString();
+        } else if (isExpired) {
+          statusLabel = "Expired - " + new Date(expiresAt!).toLocaleDateString();
+        }
       }
-
       return {
         providerId: provider.id,
         providerLabel: provider.label,
         models: [...provider.models],
+        isFreeProvider,
         hasKey,
         expiresAt,
         isExpired,
@@ -2315,7 +2910,11 @@ function HeaderModelPicker({
       if (provider.providerLabel.toLowerCase().includes(normalizedProviderQuery)) {
         return true;
       }
-      return provider.models.some((modelId) => modelId.toLowerCase().includes(normalizedProviderQuery));
+      return provider.models.some((modelId) => {
+        const normalizedModelId = modelId.toLowerCase();
+        const normalizedDisplayName = getModelDisplayName(modelId).toLowerCase();
+        return normalizedModelId.includes(normalizedProviderQuery) || normalizedDisplayName.includes(normalizedProviderQuery);
+      });
     });
   }, [normalizedProviderQuery, providerOptions]);
 
@@ -2370,16 +2969,7 @@ function HeaderModelPicker({
   const effectiveSelectedModel = selectedModel ?? defaultModelOption?.modelId ?? null;
   const effectiveSelectedProviderId = selectedModelProviderId ?? defaultModelOption?.providerId ?? null;
 
-  const resolvedHoveredProviderId = useMemo(() => {
-    if (!hoveredProviderId) {
-      return null;
-    }
-    return filteredProviderOptions.some((provider) => provider.providerId === hoveredProviderId)
-      ? hoveredProviderId
-      : null;
-  }, [filteredProviderOptions, hoveredProviderId]);
-
-  const panelProviderId = resolvedHoveredProviderId ?? resolvedActiveProviderId;
+  const panelProviderId = resolvedActiveProviderId;
 
   const activeProvider = useMemo(
     () =>
@@ -2395,14 +2985,14 @@ function HeaderModelPicker({
     }
     for (const provider of providerOptions) {
       if (provider.models.includes(effectiveSelectedModel)) {
-        return `${provider.providerLabel} · ${effectiveSelectedModel}`;
+        return `${provider.providerLabel} Â· ${getModelDisplayName(effectiveSelectedModel)}`;
       }
     }
     return null;
   }, [effectiveSelectedModel, providerOptions]);
 
   const fallbackSelectionLabel = defaultModelOption
-    ? `${defaultModelOption.providerLabel} · ${defaultModelOption.modelId}`
+    ? `${defaultModelOption.providerLabel} Â· ${getModelDisplayName(defaultModelOption.modelId)}`
     : "Model routing";
 
   const filteredModels = useMemo(() => {
@@ -2412,11 +3002,18 @@ function HeaderModelPicker({
     if (!normalizedModelQuery) {
       return activeProvider.models;
     }
-    return activeProvider.models.filter((modelId) => modelId.toLowerCase().includes(normalizedModelQuery));
+    return activeProvider.models.filter((modelId) => {
+      const normalizedModelId = modelId.toLowerCase();
+      const normalizedDisplayName = getModelDisplayName(modelId).toLowerCase();
+      return normalizedModelId.includes(normalizedModelQuery) || normalizedDisplayName.includes(normalizedModelQuery);
+    });
   }, [activeProvider, normalizedModelQuery]);
 
   const openProviderSettingsDialog = useCallback(
     (providerId: ApiProviderId) => {
+      if (providerId === DEFAULT_MODEL_PROVIDER_ID) {
+        return;
+      }
       const config = providerConfigMap[providerId];
       const expiresAt = typeof config?.apiKeyExpiresAt === "number" ? config.apiKeyExpiresAt : null;
       onOpenProviderDialog?.();
@@ -2568,7 +3165,6 @@ function HeaderModelPicker({
         setIsOpen(false);
         setProviderSearchQuery("");
         setSearchQuery("");
-        setHoveredProviderId(null);
       }
     };
 
@@ -2577,7 +3173,6 @@ function HeaderModelPicker({
         setIsOpen(false);
         setProviderSearchQuery("");
         setSearchQuery("");
-        setHoveredProviderId(null);
       }
     };
 
@@ -2596,7 +3191,6 @@ function HeaderModelPicker({
         onClick={() => {
           setProviderSearchQuery("");
           setSearchQuery("");
-          setHoveredProviderId(null);
           setProviderNow(Date.now());
           setIsOpen((current) => {
             const nextOpen = !current;
@@ -2637,7 +3231,6 @@ function HeaderModelPicker({
 
               <div
                 className="min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
-                onMouseLeave={() => setHoveredProviderId(null)}
               >
                 {filteredProviderOptions.length === 0 ? (
                   <p
@@ -2649,8 +3242,10 @@ function HeaderModelPicker({
                 ) : (
                   filteredProviderOptions.map((provider) => {
                     const Icon =
-                      provider.providerId === "openai"
+                      provider.providerId === "free-model"
                         ? Sparkles
+                        : provider.providerId === "openai"
+                          ? Atom
                         : provider.providerId === "claude"
                           ? BrainCircuit
                           : provider.providerId === "openrouter"
@@ -2662,10 +3257,6 @@ function HeaderModelPicker({
                       <div
                         key={provider.providerId}
                         data-provider-row
-                        onMouseEnter={() => {
-                          setHoveredProviderId(provider.providerId);
-                          setSearchQuery("");
-                        }}
                         className={cn(
                           "group flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-2.5 py-2 transition-[border-color,background-color,transform] duration-200",
                           isVisibleProvider
@@ -2677,10 +3268,8 @@ function HeaderModelPicker({
                           type="button"
                           onClick={() => {
                             setActiveProviderId(provider.providerId);
-                            setHoveredProviderId(provider.providerId);
                             setSearchQuery("");
                           }}
-                          onFocus={() => setHoveredProviderId(provider.providerId)}
                           className="flex min-w-0 flex-1 cursor-pointer items-center rounded-md text-left"
                         >
                           <span className="min-w-0">
@@ -2703,18 +3292,20 @@ function HeaderModelPicker({
                           </span>
                         </button>
 
-                        <button
-                          type="button"
-                          aria-label={`Configure ${provider.providerLabel} API key`}
-                          onClick={(event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            openProviderSettingsDialog(provider.providerId);
-                          }}
-                          className="buttery-bounce inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-white/12 bg-black/35 text-white/64 transition-colors hover:bg-white/[0.08] hover:text-white"
-                        >
-                          <Settings className="h-3.5 w-3.5" />
-                        </button>
+                        {provider.isFreeProvider ? null : (
+                          <button
+                            type="button"
+                            aria-label={`Configure ${provider.providerLabel} API key`}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              openProviderSettingsDialog(provider.providerId);
+                            }}
+                            className="buttery-bounce inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-white/12 bg-black/35 text-white/64 transition-colors hover:bg-white/[0.08] hover:text-white"
+                          >
+                            <Settings className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <ChevronDown
                           className={cn(
                             "h-3.5 w-3.5 -rotate-90 text-white/44 transition-colors",
@@ -2737,14 +3328,16 @@ function HeaderModelPicker({
                       <p className="text-[13px] font-semibold text-white/92">{activeProvider.providerLabel}</p>
                       <p className="text-[11px] text-white/48">{activeProvider.models.length} models available</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => openProviderSettingsDialog(activeProvider.providerId)}
-                      className="buttery-bounce inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-white/12 bg-black/30 px-2.5 text-[11px] font-medium text-white/78 transition-colors hover:bg-white/[0.08] hover:text-white"
-                    >
-                      <Settings className="h-3.5 w-3.5" />
-                      API key
-                    </button>
+                    {activeProvider.isFreeProvider ? null : (
+                      <button
+                        type="button"
+                        onClick={() => openProviderSettingsDialog(activeProvider.providerId)}
+                        className="buttery-bounce inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-white/12 bg-black/30 px-2.5 text-[11px] font-medium text-white/78 transition-colors hover:bg-white/[0.08] hover:text-white"
+                      >
+                        <Settings className="h-3.5 w-3.5" />
+                        API key
+                      </button>
+                    )}
                   </div>
 
                   {activeProvider.isActive ? (
@@ -2782,7 +3375,6 @@ function HeaderModelPicker({
                                   setIsOpen(false);
                                   setProviderSearchQuery("");
                                   setSearchQuery("");
-                                  setHoveredProviderId(null);
                                 }}
                                 className={cn(
                                   "buttery-bounce flex w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-[13px] transition-[border-color,background-color,transform] duration-150",
@@ -2797,7 +3389,7 @@ function HeaderModelPicker({
                                     <Check className="h-3.5 w-3.5" />
                                   ) : null}
                                 </span>
-                                <span className="truncate">{modelId}</span>
+                                <span className="truncate">{getModelDisplayName(modelId)}</span>
                               </button>
                             ))}
                           </div>
@@ -2944,12 +3536,16 @@ function ChatComposer({
   onSend,
   isSending,
   isHero,
+  placeholder,
+  focusNonce,
 }: {
   value: string;
   onChange: (value: string) => void;
   onSend: () => void;
   isSending: boolean;
   isHero: boolean;
+  placeholder: string;
+  focusNonce: number;
 }) {
   const [isFocused, setIsFocused] = useState(false);
   const composerRef = useRef<HTMLDivElement>(null);
@@ -2965,6 +3561,13 @@ function ChatComposer({
     textarea.style.height = `${nextHeight}px`;
     textarea.style.overflowY = textarea.scrollHeight > maxTextareaHeight ? "auto" : "hidden";
   }, [maxTextareaHeight, value]);
+
+  useEffect(() => {
+    if (!focusNonce || !textareaRef.current) {
+      return;
+    }
+    textareaRef.current.focus();
+  }, [focusNonce]);
 
   useGSAP(
     () => {
@@ -3005,7 +3608,7 @@ function ChatComposer({
         }}
         onFocus={() => setIsFocused(true)}
         onBlur={() => setIsFocused(false)}
-        placeholder={isHero ? "How can I help you today?" : "Message Kora AI"}
+        placeholder={placeholder || (isHero ? "How can I help you today?" : "Message Kora AI")}
         className="min-h-[40px] max-h-[152px] w-full resize-none bg-transparent text-[16px] leading-relaxed text-white placeholder:text-white/46 focus:outline-none [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
       />
 
@@ -3050,6 +3653,9 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageRecord[]>([]);
   const [draft, setDraft] = useState("");
+  const [activeHeroPromptCategoryId, setActiveHeroPromptCategoryId] = useState<string | null>(null);
+  const [hoveredHeroPrompt, setHoveredHeroPrompt] = useState<string | null>(null);
+  const [composerFocusNonce, setComposerFocusNonce] = useState(0);
   const [isLoadingThreads, setIsLoadingThreads] = useState(true);
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
   const [isSending, setIsSending] = useState(false);
@@ -3086,11 +3692,11 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
   const [isSubmittingFeedback, setIsSubmittingFeedback] = useState(false);
   const [apiServicesPayload, setApiServicesPayload] = useState<ApiServicesStoragePayload | null>(null);
   const [selectedComposerModel, setSelectedComposerModel] = useState<string | null>(null);
+  const [agentLiveStateText, setAgentLiveStateText] = useState<string | null>(null);
   const isSettingsView = activeView === "settings";
   const isFreshChat = isNewRoute && activeThreadId === null && !isLoadingMessages && !isSending;
   const showConversationLoader =
     isLoadingMessages || (!isNewRoute && isLoadingThreads && messages.length === 0 && !isSending);
-  const showExecutionTrace = process.env.NEXT_PUBLIC_CHAT_SHOW_EXECUTION_TRACE === "true";
   const shouldShowScrollToBottom =
     !isFreshChat && !showConversationLoader && messages.length > 0 && showScrollToBottom;
   const feedbackMessageLength = feedbackMessage.trim().length;
@@ -3105,7 +3711,13 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
     return null;
   }, [isSending, messages]);
   const activeStreamingAssistantId = activeStreamingAssistantMessage?.id ?? null;
-  const showThinkingLoader = isSending && (activeStreamingAssistantMessage?.text.length ?? 0) === 0;
+  const showThinkingLoader =
+    isSending && (activeStreamingAssistantMessage?.text.length ?? 0) === 0 && !agentLiveStateText;
+  const composerPlaceholder = hoveredHeroPrompt
+    ? hoveredHeroPrompt
+    : isFreshChat
+      ? "Describe the MCP server, integration, or workflow you want to build."
+      : "Message Kora AI";
   const effectiveComposerModel = useMemo(() => {
     if (selectedComposerModel) {
       return selectedComposerModel;
@@ -3124,7 +3736,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
       return groups[0].models[0];
     }
 
-    return API_PROVIDER_CATALOG[0]?.models[0] ?? null;
+    return DEFAULT_FREE_MODEL_ID;
   }, [apiServicesPayload, selectedComposerModel]);
 
   const syncScrollToBottomVisibility = useCallback(() => {
@@ -3136,6 +3748,21 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
 
     const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
     setShowScrollToBottom(distanceFromBottom > 120);
+  }, []);
+
+  const handleSelectHeroPromptCategory = useCallback((categoryId: string) => {
+    setActiveHeroPromptCategoryId((current) => (current === categoryId ? null : categoryId));
+    setHoveredHeroPrompt(null);
+  }, []);
+
+  const handleHoverHeroPrompt = useCallback((prompt: string | null) => {
+    setHoveredHeroPrompt(prompt);
+  }, []);
+
+  const handleSelectHeroPrompt = useCallback((prompt: string) => {
+    setDraft(prompt);
+    setHoveredHeroPrompt(null);
+    setComposerFocusNonce((current) => current + 1);
   }, []);
 
   const handleScrollToBottom = useCallback(() => {
@@ -3150,6 +3777,13 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
     });
     setShowScrollToBottom(false);
   }, []);
+
+  useEffect(() => {
+    if (!isFreshChat) {
+      setActiveHeroPromptCategoryId(null);
+      setHoveredHeroPrompt(null);
+    }
+  }, [isFreshChat]);
 
   const pendingConversationIdSet = useMemo(
     () => new Set<string>(pendingConversationIds),
@@ -4073,6 +4707,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
 
     setErrorMessage(null);
     setDraft("");
+    setAgentLiveStateText("Model is thinking...");
     isStreamingRef.current = true;
     setIsSending(true);
 
@@ -4107,6 +4742,11 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
     let resolvedThreadId = activeThreadId;
     let streamedText = "";
     let hasNavigatedToCreatedThread = false;
+    let isAgentFlowRequest = false;
+    let bufferedAgentText = "";
+    let sawFinalDoneEvent = false;
+    const fallbackEmptyResponse = "I couldn't generate a response right now. Please retry.";
+    const fallbackErrorResponse = "I ran into a temporary issue while generating the response. Please retry.";
 
     try {
       const response = await fetch("/api/chat/stream", {
@@ -4157,6 +4797,11 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         }
 
         if (event.type === "token" && typeof event.token === "string") {
+          if (isAgentFlowRequest) {
+            bufferedAgentText += event.token;
+            return;
+          }
+
           streamedText += event.token;
           setMessages((current) =>
             current.map((message) =>
@@ -4166,10 +4811,79 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
           return;
         }
 
+        if (event.type === "done" && typeof event.message === "string") {
+          sawFinalDoneEvent = true;
+          const finalText = event.message.trim();
+          const resolvedFinalText = finalText.length > 0 ? finalText : bufferedAgentText.trim();
+
+          if (resolvedFinalText.length > 0) {
+            streamedText = resolvedFinalText;
+            setMessages((current) =>
+              current.map((message) =>
+                message.id === optimisticAssistantId ? { ...message, text: resolvedFinalText } : message
+              )
+            );
+          }
+          setAgentLiveStateText(null);
+          return;
+        }
+
+        if (event.type === "agent_mode") {
+          isAgentFlowRequest = event.provider === "agent_server";
+          if (isAgentFlowRequest) {
+            setAgentLiveStateText("Running agent process...");
+          }
+          return;
+        }
+
+        if (event.type === "agent_status" && typeof event.message === "string") {
+          const agentStatus = event.message.trim() || "Running agent process...";
+          setAgentLiveStateText(agentStatus);
+          return;
+        }
+
+        if (event.type === "agent_event" && event.event) {
+          const agentEvent = event.event;
+          isAgentFlowRequest = true;
+
+          if (agentEvent.type === "status") {
+            const statusMessage = agentEvent.message.trim();
+            setAgentLiveStateText(statusMessage || "Running agent process...");
+            return;
+          }
+
+          if (agentEvent.type === "tool_start") {
+            const toolLabel = formatToolLabel(agentEvent.toolName, agentEvent.toolDisplayName);
+            setAgentLiveStateText(`Running tool: ${toolLabel}...`);
+            return;
+          }
+
+          if (agentEvent.type === "tool_result") {
+            const toolLabel = formatToolLabel(agentEvent.toolName, agentEvent.toolDisplayName);
+            setAgentLiveStateText(
+              agentEvent.ok
+                ? `Completed tool: ${toolLabel}.`
+                : `Tool failed: ${toolLabel}. Recovering...`
+            );
+            return;
+          }
+        }
+
         if (event.type === "error") {
-          throw new Error(event.message ?? "Stream failed.");
+          const streamError = event.message ?? "Stream failed.";
+          setAgentLiveStateText(streamError);
+          throw new Error(streamError);
         }
       });
+
+      if (!streamedText.trim()) {
+        streamedText = fallbackEmptyResponse;
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === optimisticAssistantId ? { ...message, text: fallbackEmptyResponse } : message
+          )
+        );
+      }
 
       if (resolvedThreadId) {
         if (isNewRoute && !hasNavigatedToCreatedThread) {
@@ -4180,18 +4894,28 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         await loadThreads({ force: true, silent: true });
       }
     } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "Unable to send message.");
+      const errorText = error instanceof Error ? error.message : "Unable to send message.";
+      setErrorMessage(errorText);
+      setAgentLiveStateText(null);
+
+      setMessages((current) =>
+        current.map((message) =>
+          message.id === optimisticAssistantId
+            ? {
+                ...message,
+                text: message.text.trim() ? message.text : fallbackErrorResponse,
+              }
+            : message
+        )
+      );
 
       if (resolvedThreadId) {
         await loadThreads({ preferredThreadId: resolvedThreadId, force: true, silent: true });
       } else {
-        setMessages((current) =>
-          current.filter(
-            (message) => message.id !== optimisticUserId && message.id !== optimisticAssistantId
-          )
-        );
+        // Keep optimistic rows visible with error fallback text for better continuity.
       }
     } finally {
+      setAgentLiveStateText(null);
       isStreamingRef.current = false;
       setIsSending(false);
     }
@@ -4244,6 +4968,37 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
     { scope: containerRef }
   );
 
+  useGSAP(
+    () => {
+      if (!isFreshChat || !activeHeroPromptCategoryId || !containerRef.current) {
+        return;
+      }
+
+      const card = containerRef.current.querySelector<HTMLElement>(
+        `[data-hero-prompt-card="${activeHeroPromptCategoryId}"]`
+      );
+      if (!card) {
+        return;
+      }
+
+      const promptItems = card.querySelectorAll<HTMLElement>("[data-hero-prompt-item]");
+      gsap.fromTo(
+        card,
+        { opacity: 0, y: 8, scale: 0.93, filter: "blur(8px)" },
+        { opacity: 1, y: 0, scale: 1, filter: "blur(0px)", duration: 0.32, ease: "power3.out" }
+      );
+
+      if (promptItems.length > 0) {
+        gsap.fromTo(
+          promptItems,
+          { opacity: 0, x: -8, y: 5 },
+          { opacity: 1, x: 0, y: 0, duration: 0.24, stagger: 0.04, ease: "power2.out", delay: 0.04 }
+        );
+      }
+    },
+    { dependencies: [activeHeroPromptCategoryId, isFreshChat], scope: containerRef }
+  );
+
   return (
     <div ref={containerRef} className="relative flex h-screen h-[100dvh] w-full overflow-hidden bg-[#0a0a0a]">
       <DashboardSidebar
@@ -4281,6 +5036,9 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
           setErrorMessage(null);
           setActiveThreadId(null);
           setMessages([]);
+          setDraft("");
+          setActiveHeroPromptCategoryId(null);
+          setHoveredHeroPrompt(null);
           setHeroCopy((current) => pickRandomHeroCopy(current.id));
           if (!isNewRoute) {
             router.push("/chat");
@@ -4292,7 +5050,7 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
         <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center px-4 py-5 sm:px-6">
           <div className="pointer-events-auto flex items-center">
             <HeaderModelPicker
-              selectedModel={selectedComposerModel}
+              selectedModel={effectiveComposerModel}
               apiServicesPayload={apiServicesPayload}
               onSelectModel={handleSelectComposerModel}
               onSaveProviderConfig={handleSaveProviderConfig}
@@ -4367,30 +5125,37 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
                         onRepeat={setDraft}
                         isGenerating={isStreamingMessage}
                         rowClassName={rowClassName}
+                        assistantInlineMeta={undefined}
                       />
                     );
                   })}
 
-                  {showThinkingLoader && (
-                    <ChatLoadingIndicator label="Kora is thinking" variant="thinking" className="mt-6" />
-                  )}
+{agentLiveStateText && (
+              <div className="chat-row mt-3 flex justify-start">
+                <AgentStateShinyText label={agentLiveStateText} />
+              </div>
+            )}
 
-                  {showConversationLoader && (
-                    <div className="chat-row mt-4 flex justify-center">
-                      <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#17181a]/88 px-3.5 py-1.5">
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-white/72" />
-                        <AnimatedShinyText
-                          shimmerWidth={96}
-                          animationDuration={1.9}
-                          className="[background-image:linear-gradient(110deg,rgba(255,255,255,0.24),rgba(255,255,255,0.95),rgba(255,255,255,0.24))] mx-0 max-w-none text-[12px] font-medium tracking-[0.01em]"
-                        >
-                          Loading chat
-                        </AnimatedShinyText>
-                      </div>
-                    </div>
-                  )}
+            {showThinkingLoader && (
+              <ChatLoadingIndicator label="Model is thinking..." variant="thinking" className="mt-6" />
+            )}
 
-                  {isSending && showExecutionTrace && <ToolExecutionPanel />}
+{showConversationLoader && (
+              <div className="chat-row mt-4 flex justify-center">
+                <div className="inline-flex items-center gap-2 rounded-full border border-white/10 bg-[#17181a]/88 px-3.5 py-1.5">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-white/60" />
+                  <AnimatedShinyText
+                    shimmerWidth={420}
+                    shimmerDuration={2.8}
+                    className="mx-0 max-w-none text-[12px] font-medium tracking-[0.01em]"
+                    textClassName="text-white/48"
+                  >
+                    Loading chat
+                  </AnimatedShinyText>
+                </div>
+              </div>
+            )}
+
                 </div>
               )}
             </div>
@@ -4430,6 +5195,8 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
               onSend={() => void handleSend()}
               isSending={isSending}
               isHero={isFreshChat}
+              placeholder={composerPlaceholder}
+              focusNonce={composerFocusNonce}
             />
             {!isFreshChat && (
               <p className="mt-2 px-1 text-center text-[11.5px] text-white/45">
@@ -4437,25 +5204,74 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
               </p>
             )}
             {isFreshChat && (
-              <div className="mt-4 flex flex-wrap items-center justify-center gap-2 transition-[opacity,transform] duration-[450ms] ease-out">
-                {[
-                  { id: "write", label: "Write", icon: SquarePen },
-                  { id: "learn", label: "Learn", icon: ListChecks },
-                  { id: "code", label: "Code", icon: Wrench },
-                  { id: "life", label: "Life stuff", icon: CircleCheckBig },
-                  { id: "kora", label: "Kora's choice", icon: Globe },
-                ].map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="buttery-bounce inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border border-white/10 px-3 text-[13px] font-medium text-white/70 transition-colors hover:bg-white/[0.06] hover:text-white"
-                  >
-                    <item.icon className="h-3.5 w-3.5" />
-                    <span>{item.label}</span>
-                  </button>
-                ))}
+              <div className="mt-4 flex flex-wrap items-start justify-center gap-2.5 transition-[opacity,transform] duration-[450ms] ease-out">
+                {heroPromptCategories.map((category) => {
+                  const isActive = activeHeroPromptCategoryId === category.id;
+                  return (
+                    <div
+                      key={category.id}
+                      className={cn(
+                        "transition-all duration-300 ease-out",
+                        isActive ? "w-full max-w-[560px]" : "w-auto"
+                      )}
+                    >
+                      {isActive ? (
+                        <div
+                          data-hero-prompt-card={category.id}
+                          className="rounded-2xl border border-[#f1b08a]/34 bg-[#151618]/95 p-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.38)] backdrop-blur-xl"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectHeroPromptCategory(category.id)}
+                            className="buttery-bounce flex w-full cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-left transition-colors hover:bg-white/[0.07]"
+                          >
+                            <span className="inline-flex items-center gap-2 text-[13px] font-semibold text-white/88">
+                              <category.icon className="h-3.5 w-3.5 text-[#f5c3a4]" />
+                              {category.label}
+                            </span>
+                            <ChevronDown className="h-3.5 w-3.5 -rotate-180 text-white/58" />
+                          </button>
+
+                          <div
+                            className="mt-1.5 space-y-1"
+                            onMouseLeave={() => handleHoverHeroPrompt(null)}
+                          >
+                            {category.prompts.map((prompt, index) => (
+                              <button
+                                key={`${category.id}-${index}`}
+                                data-hero-prompt-item
+                                type="button"
+                                onMouseEnter={() => handleHoverHeroPrompt(prompt)}
+                                onFocus={() => handleHoverHeroPrompt(prompt)}
+                                onBlur={() => handleHoverHeroPrompt(null)}
+                                onClick={() => handleSelectHeroPrompt(prompt)}
+                                className="group flex w-full cursor-pointer items-start gap-2 rounded-xl border border-transparent px-2.5 py-2 text-left transition-all hover:border-white/12 hover:bg-white/[0.05] focus-visible:border-white/20 focus-visible:bg-white/[0.06] focus-visible:outline-none"
+                              >
+                                <span className="mt-[1px] text-[10.5px] font-semibold tracking-[0.14em] text-[#f5c3a4]/80">
+                                  {String(index + 1).padStart(2, "0")}
+                                </span>
+                                <span className="text-[12.5px] leading-relaxed text-white/74 transition-colors group-hover:text-white/92">
+                                  {prompt}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleSelectHeroPromptCategory(category.id)}
+                          className="buttery-bounce inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border border-white/10 px-3 text-[13px] font-medium text-white/70 transition-colors hover:bg-white/[0.06] hover:text-white"
+                        >
+                          <category.icon className="h-3.5 w-3.5" />
+                          <span>{category.label}</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-                )}
+            )}
               </div>
             </>
           )}
@@ -4916,3 +5732,4 @@ export default function ChatWorkspace({ chatIDHash }: { chatIDHash?: string }) {
     </div>
   );
 }
+

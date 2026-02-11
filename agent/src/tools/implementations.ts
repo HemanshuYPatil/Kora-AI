@@ -33,6 +33,32 @@ interface OauthConnectionsShape {
   }>;
 }
 
+interface LiveUserContextResponse {
+  ok: boolean;
+  user?: {
+    id: string;
+    email: string;
+    provider: string;
+    name?: string;
+    preferredName?: string;
+    displayName?: string;
+    lastLoginAt?: number | null;
+  };
+  sessions?: {
+    activeCount: number;
+    records: Array<{
+      id: string;
+      provider: string;
+      createdAt: number;
+      updatedAt: number;
+      expiresAt: number;
+      expiresInMs: number;
+    }>;
+  };
+  generatedAt?: string;
+  error?: string;
+}
+
 function slugify(input: string): string {
   const slug = input
     .toLowerCase()
@@ -43,6 +69,28 @@ function slugify(input: string): string {
 
 function sha256(value: string): string {
   return crypto.createHash("sha256").update(value).digest("hex");
+}
+
+function resolveAgentAppBaseUrl(): string {
+  const explicit = process.env.AGENT_APP_BASE_URL?.trim();
+  if (explicit) {
+    return explicit.replace(/\/+$/, "");
+  }
+
+  const nextAuthUrl = process.env.NEXTAUTH_URL?.trim();
+  if (nextAuthUrl) {
+    return nextAuthUrl.replace(/\/+$/, "");
+  }
+
+  return "http://localhost:3000";
+}
+
+function resolveAgentInternalSecret(): string {
+  return (
+    process.env.AGENT_INTERNAL_API_SECRET?.trim() ??
+    process.env.CONVEX_SERVER_MUTATION_SECRET?.trim() ??
+    ""
+  );
 }
 
 function renderTypeScriptServerTemplate(args: CreateMcpServerArgs): string {
@@ -328,5 +376,61 @@ export async function saveOauthConnection(
     accountId: args.accountId,
     scopes: record.scopes,
     storedAt: now,
+  };
+}
+
+export async function getLiveUserProfileAndSessions(
+  _args: Record<string, never>,
+  context: ToolContext,
+): Promise<Record<string, unknown>> {
+  const baseUrl = resolveAgentAppBaseUrl();
+  const secret = resolveAgentInternalSecret();
+
+  if (!secret) {
+    return {
+      ok: false,
+      error:
+        "Missing AGENT_INTERNAL_API_SECRET (or CONVEX_SERVER_MUTATION_SECRET) for live session lookup.",
+    };
+  }
+
+  const endpoint = `${baseUrl}/api/internal/agent/user-context`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-kora-agent-secret": secret,
+    },
+    body: JSON.stringify({
+      userId: context.userId,
+    }),
+  });
+
+  const raw = await response.text().catch(() => "");
+  let payload: LiveUserContextResponse | null = null;
+  try {
+    payload = raw ? (JSON.parse(raw) as LiveUserContextResponse) : null;
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok || !payload?.ok) {
+    return {
+      ok: false,
+      error:
+        payload?.error ??
+        `Live user session lookup failed (${response.status}).`,
+      status: response.status,
+      endpoint,
+    };
+  }
+
+  return {
+    ok: true,
+    source: "live_database",
+    endpoint,
+    user: payload.user ?? null,
+    sessions: payload.sessions ?? { activeCount: 0, records: [] },
+    generatedAt: payload.generatedAt ?? new Date().toISOString(),
   };
 }

@@ -41,6 +41,7 @@ const listMessagesForThreadRef = makeFunctionReference<"query">("chat:listMessag
 const appendMessageRef = makeFunctionReference<"mutation">("chat:appendMessage");
 const updateThreadTitleRef = makeFunctionReference<"mutation">("chat:updateThreadTitle");
 const deleteThreadRef = makeFunctionReference<"mutation">("chat:deleteThread");
+const deleteAllThreadsForUserRef = makeFunctionReference<"mutation">("chat:deleteAllThreadsForUser");
 const createThreadShareRef = makeFunctionReference<"mutation">("chat:createThreadShare");
 const getActiveThreadShareByTokenHashRef = makeFunctionReference<"query">(
   "chat:getActiveThreadShareByTokenHash"
@@ -239,6 +240,14 @@ export async function deleteChatThread(params: { userId: string; threadId: strin
     userId: params.userId,
     threadId: params.threadId,
   })) as { deletedMessages: number };
+}
+
+export async function deleteAllChatThreadsForUser(userId: string) {
+  const client = getConvexClient();
+  return (await client.mutation(deleteAllThreadsForUserRef, {
+    serverSecret: getServerSecret(),
+    userId,
+  })) as { deletedShares: number; deletedMessages: number; deletedThreads: number };
 }
 
 export async function createChatThreadShare(params: {

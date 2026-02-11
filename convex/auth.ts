@@ -492,6 +492,14 @@ export const deleteAccountAndPurgeData = mutationGeneric({
       await ctx.db.delete(apiKey._id);
     }
 
+    const oauthConnections = await ctx.db
+      .query("userOauthConnections")
+      .withIndex("by_user_updated", (q) => q.eq("userId", args.userId))
+      .collect();
+    for (const oauthConnection of oauthConnections) {
+      await ctx.db.delete(oauthConnection._id);
+    }
+
     const shares = await ctx.db
       .query("chatThreadShares")
       .withIndex("by_user_created", (q) => q.eq("userId", args.userId))

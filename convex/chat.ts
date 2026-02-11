@@ -194,6 +194,46 @@ export const deleteThread = mutationGeneric({
   },
 });
 
+export const deleteAllThreadsForUser = mutationGeneric({
+  args: {
+    serverSecret: v.string(),
+    userId: v.id("authUsers"),
+  },
+  handler: async (ctx, args) => {
+    assertServerAccess(args.serverSecret);
+
+    const shares = await ctx.db
+      .query("chatThreadShares")
+      .withIndex("by_user_created", (q) => q.eq("userId", args.userId))
+      .collect();
+    for (const share of shares) {
+      await ctx.db.delete(share._id);
+    }
+
+    const messages = await ctx.db
+      .query("chatMessages")
+      .withIndex("by_user_created", (q) => q.eq("userId", args.userId))
+      .collect();
+    for (const message of messages) {
+      await ctx.db.delete(message._id);
+    }
+
+    const threads = await ctx.db
+      .query("chatThreads")
+      .withIndex("by_user_updated", (q) => q.eq("userId", args.userId))
+      .collect();
+    for (const thread of threads) {
+      await ctx.db.delete(thread._id);
+    }
+
+    return {
+      deletedShares: shares.length,
+      deletedMessages: messages.length,
+      deletedThreads: threads.length,
+    };
+  },
+});
+
 export const createThreadShare = mutationGeneric({
   args: {
     serverSecret: v.string(),

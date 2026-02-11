@@ -5,6 +5,7 @@ import {
   upsertUserApiProviderKey,
 } from "@/lib/convex-api-services-store";
 import { getAuthenticatedChatUser } from "@/lib/chat-auth";
+import { toRouteErrorResponse } from "@/lib/api-error-response";
 import { API_PROVIDER_CATALOG, type ApiProviderId, type ApiProviderStoredConfig } from "@/lib/api-services";
 
 export const runtime = "nodejs";
@@ -68,7 +69,7 @@ export async function GET() {
     return NextResponse.json(payload, { status: 200 });
   } catch (error) {
     console.error("GET /api/user/api-services failed", error);
-    return NextResponse.json({ error: "Failed to load API service configuration." }, { status: 500 });
+    return toRouteErrorResponse(error, "Failed to load API service configuration.");
   }
 }
 
@@ -107,7 +108,7 @@ export async function PATCH(request: Request) {
     return NextResponse.json(payload, { status: 200 });
   } catch (error) {
     console.error("PATCH /api/user/api-services failed", error);
-    return NextResponse.json({ error: "Failed to save API service configuration." }, { status: 500 });
+    return toRouteErrorResponse(error, "Failed to save API service configuration.");
   }
 }
 
@@ -137,6 +138,6 @@ export async function DELETE(request: Request) {
     return NextResponse.json(payload, { status: 200 });
   } catch (error) {
     console.error("DELETE /api/user/api-services failed", error);
-    return NextResponse.json({ error: "Failed to clear API service configuration." }, { status: 500 });
+    return toRouteErrorResponse(error, "Failed to clear API service configuration.");
   }
 }

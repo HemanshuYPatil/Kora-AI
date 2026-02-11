@@ -1,4 +1,6 @@
-export type ApiProviderId = "openai" | "claude" | "openrouter" | "gemini";
+import { FREE_PROVIDER_MODEL_IDS } from "@/lib/free-provider-models";
+
+export type ApiProviderId = "free-model" | "openai" | "claude" | "openrouter" | "gemini";
 
 export type ApiProviderStoredConfig = {
   apiKeySha256?: string;
@@ -14,6 +16,11 @@ export const API_PROVIDER_CATALOG: ReadonlyArray<{
   label: string;
   models: readonly string[];
 }> = [
+  {
+    id: "free-model",
+    label: "Free Model",
+    models: FREE_PROVIDER_MODEL_IDS,
+  },
   {
     id: "openai",
     label: "OpenAI",
@@ -59,7 +66,6 @@ export const API_PROVIDER_CATALOG: ReadonlyArray<{
       "meta-llama/llama-3.3-70b-instruct",
       "qwen/qwen3-coder",
       "deepseek/deepseek-chat-v3.1",
-      "z-ai/glm-4.5-air:free",
     ],
   },
   {
